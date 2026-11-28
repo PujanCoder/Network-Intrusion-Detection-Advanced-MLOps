@@ -11,12 +11,15 @@ Repository notes for automated agents and contributors.
 ## Commands
 
 ```bash
-# tests (201)
+# tests (216)
 PYTHONPATH=$PWD python -m pytest tests/ -q
 
-# remote-ingestion smoke test against a running API
+# remote-ingestion smoke test against a running API (the path is auto-detected)
 NDR_API_KEY=dev-key PYTHONPATH=$PWD python scripts/zeek_forward.py \
     --url http://127.0.0.1:8000 --log /tmp/conn.log --insecure
+
+# forwarder contract tests (endpoint detection, offsets, partial lines)
+PYTHONPATH=$PWD python -m pytest tests/test_zeek_forwarder.py -q
 
 # backend + built dashboard (production app, sign in with the key)
 cd frontend && npm run build && cd ..

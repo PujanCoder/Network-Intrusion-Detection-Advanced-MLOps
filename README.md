@@ -23,10 +23,11 @@ CICIDS2017 intrusion-detection ML pipeline, which is still in the repository and
 | 10 rule-based behavioural detectors | Implemented, tested |
 | FastAPI REST + WebSocket API | Implemented, tested, executed |
 | React SOC console, 8 pages, cookie-authenticated live updates | Built, executed in a browser |
-| Authenticated remote ingestion (`POST /api/ingest/zeek`) | Implemented, tested |
+| Authenticated remote ingestion (`POST /api/v1/zeek/ingest/records`) | Implemented, tested |
+| Sensor forwarder (tailing agent, container image, endpoint auto-detection) | Implemented, tested |
 | Hosted deployment — platform service (Render, Docker, `$PORT`, persistent disk) | Configured (`render.yaml`), see [`docs/DEPLOY_RENDER.md`](docs/DEPLOY_RENDER.md) |
 | Hosted deployment — one service for dashboard + API (`src.serving`, `/api/v1`, `/ws/alerts`) | Verified in a container and on Render, see [`docs/DEPLOY_SERVING.md`](docs/DEPLOY_SERVING.md) |
-| 201 automated tests | Passing |
+| 216 automated tests | Passing |
 | Batch CICIDS2017 pipeline (MLflow/DagsHub/DVC) | Preserved |
 | Live Zeek capture on a real interface | **Not verified here** (no Zeek in this container) |
 
@@ -195,7 +196,7 @@ failure (CI sets it after a successful `dvc pull`).
 | GET | `/api/model` | live model vs batch model, runtime counters |
 | GET | `/api/detections` | rule hit counts and detector catalogue |
 | GET | `/api/sensors` | sensor state, ingestion offsets, DB/API/WS status, processing delay |
-| POST | `/api/ingest/zeek` | authenticated push of Zeek records from a remote sensor (requires `NDR_API_KEY`) |
+| POST | `/api/v1/zeek/ingest/records` | authenticated push of Zeek records from a remote sensor (requires `NDR_API_KEY`); the standalone `src.api` app serves the same payload at `/api/ingest/zeek` |
 | WS | `/api/ws` | `hello`, `event`, `metrics`, `ping` |
 
 ---
@@ -229,9 +230,15 @@ free-plan caveats, sensor forwarding and verification — is in
 
 ```bash
 # on the sensor host, with the same NDR_API_KEY the service uses
-python scripts/zeek_forward.py --url https://<service>.onrender.com \
-    --log /opt/zeek/logs/current/conn.log --follow
+export NDR_URL=https://<service>.onrender.com NDR_API_KEY=...
+python scripts/zeek_forward.py --log-dir /opt/zeek/logs/current --follow
 ```
+
+The forwarder probes the service once at startup and picks the ingest path the
+deployment actually serves (`/api/v1/zeek/ingest/records` on the unified app,
+`/api/ingest/zeek` on the standalone platform app), then reports per-batch
+counts. Run it as a container with `deploy/Dockerfile.forwarder` or under
+`docker compose --profile hosted up`.
 
 ### The production service (`src.serving`, `/api/v1`)
 

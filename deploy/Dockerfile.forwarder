@@ -1,0 +1,30 @@
+# Sensor-side forwarder: tails Zeek logs on the monitored host and pushes them
+# to a hosted NDR service. Standard library only, so the image stays small.
+#
+#   docker build -f deploy/Dockerfile.forwarder -t ndr-forwarder .
+#   docker run --rm -e NDR_API_KEY=... -v /opt/zeek/logs/current:/var/log/zeek:ro \
+#       ndr-forwarder --url https://ndr.example.com --log-dir /var/log/zeek --follow
+FROM python:3.13-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/app
+
+WORKDIR /app
+
+COPY src/ ./src/
+COPY scripts/zeek_forward.py ./scripts/zeek_forward.py
+
+# Non-root, and read-only on the log volume. The chmod matters because COPY
+# preserves the source mode and a checkout may carry 0600 on generated files.
+RUN useradd --create-home --uid 10001 forwarder \
+    && chmod -R a+rX /app/src /app/scripts \
+    && mkdir -p /var/log/zeek \
+    && chown -R forwarder:forwarder /var/log/zeek
+USER forwarder
+
+HEALTHCHECK --interval=60s --timeout=10s --start-period=20s --retries=3 \
+    CMD ["python", "-c", "import os,sys; sys.exit(0 if os.environ.get('NDR_URL') and os.environ.get('NDR_API_KEY') else 1)"]
+
+ENTRYPOINT ["python", "scripts/zeek_forward.py"]
+CMD ["--help"]

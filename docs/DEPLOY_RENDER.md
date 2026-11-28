@@ -132,23 +132,26 @@ On the sensor host:
 echo 'redef LogAscii::use_json = T;' | sudo tee -a /opt/zeek/share/zeek/site/local.zeek
 sudo /opt/zeek/bin/zeekctl deploy
 
-# 2. Forward new conn.log records (offset is persisted in ~/.ndr-forward-state.json)
+# 2. Forward new logs (offsets are persisted in ~/.ndr-forward-state.json)
+export NDR_URL=https://ndr-platform.onrender.com
 export NDR_API_KEY=...            # same key as the Render service
-python scripts/zeek_forward.py \
-    --url https://ndr-platform.onrender.com \
-    --log /opt/zeek/logs/current/conn.log \
-    --follow
+python scripts/zeek_forward.py --log-dir /opt/zeek/logs/current --follow
 ```
 
 The forwarder only sends complete lines, resumes from its saved offset, refuses
 plain HTTP unless `--insecure` is passed for a lab, and reports per-batch counts
-(`inserted`, `duplicates`, `predictions`, `alerts`, `rejected`). Server-side,
-records are de-duplicated by event uid, so replaying a file never double-counts.
+(`inserted`, `duplicates`, `scored`, `unclassified`). Server-side, records are
+de-duplicated by event uid, so replaying a file never double-counts.
+
+It asks the service which ingest path it serves — `/api/v1/zeek/ingest/records`
+on the unified app that `render.yaml` deploys, `/api/ingest/zeek` on the
+standalone platform app — and says so in its log line. `--endpoint` overrides
+the detection.
 
 A single push can be tested without a sensor:
 
 ```bash
-curl -s -X POST $BASE/api/ingest/zeek \
+curl -s -X POST $BASE/api/v1/zeek/ingest/records \
   -H "X-API-Key: $KEY" -H 'Content-Type: application/json' \
   -d '{"sensor_id":"manual","log_type":"conn","records":[{
         "ts":1700000000.0,"uid":"Cmanual000001",
@@ -198,6 +201,6 @@ health verification.
 | Build fails at `npm ci` | `package-lock.json` out of sync | run `npm install` in `frontend/` and commit the lockfile |
 | `/api/health` returns `model_loaded: false` | model file missing from the image | rebuild; `models/zeek/zeek_model.joblib` must be tracked by git |
 | 401 on every call | key mismatch | compare `NDR_API_KEY` in Render with the dashboard's stored key |
-| 503 on `/api/ingest/zeek` | `NDR_API_KEY` unset | set it; the endpoint is intentionally closed without a key |
+| 503 on `/api/v1/zeek/ingest/records` | `NDR_API_KEY` unset | set it; the endpoint is intentionally closed without a key |
 | Events vanish after a deploy | no disk (free plan) | see §4 |
 | WebSocket fails behind a proxy | client used `ws://` on an HTTPS page | the dashboard already upgrades to `wss://` |

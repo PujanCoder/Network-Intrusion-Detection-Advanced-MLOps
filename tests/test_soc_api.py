@@ -493,3 +493,58 @@ def test_legacy_status_page_is_used_without_a_bundle(app_env):
         page = client.get("/")
     assert page.status_code == 200
     assert "api/v1/health" in page.text
+
+
+def test_websocket_refuses_a_cross_site_origin(app_env):
+    """A cookie is attached to any page's handshake, so Origin must be checked.
+
+    Without this, a page the operator visits can open the alert socket and read
+    the live detection stream.
+    """
+
+    from starlette.websockets import WebSocketDisconnect
+
+    with connect(app_env) as client:
+        client.post("/api/v1/session", json={"api_key": KEY})
+        with client.websocket_connect(
+            "/ws/alerts", headers={"origin": "https://attacker.example"}
+        ) as socket:
+            with pytest.raises(WebSocketDisconnect) as denied:
+                socket.receive_json()
+    assert denied.value.code == 1008
+
+
+def test_websocket_accepts_a_same_origin_handshake(app_env):
+    with connect(app_env) as client:
+        client.post("/api/v1/session", json={"api_key": KEY})
+        host = client.get("/api/v1/health").request.headers["host"]
+        with client.websocket_connect(
+            "/ws/alerts", headers={"origin": f"http://{host}"}
+        ) as socket:
+            hello = socket.receive_json()
+    assert hello["type"] == "hello"
+    assert hello["authenticated_by"] == "session"
+
+
+def test_websocket_origin_allowlist_admits_a_separate_frontend(app_env, monkeypatch):
+    monkeypatch.setenv("IDS_WS_ALLOWED_ORIGINS", "https://console.example")
+
+    with connect(app_env) as client:
+        client.post("/api/v1/session", json={"api_key": KEY})
+        with client.websocket_connect(
+            "/ws/alerts", headers={"origin": "https://console.example"}
+        ) as socket:
+            hello = socket.receive_json()
+    assert hello["type"] == "hello"
+
+
+def test_websocket_origin_check_can_be_waived(app_env, monkeypatch):
+    monkeypatch.setenv("IDS_WS_ORIGIN_CHECK", "false")
+
+    with connect(app_env) as client:
+        client.post("/api/v1/session", json={"api_key": KEY})
+        with client.websocket_connect(
+            "/ws/alerts", headers={"origin": "https://attacker.example"}
+        ) as socket:
+            hello = socket.receive_json()
+    assert hello["type"] == "hello"

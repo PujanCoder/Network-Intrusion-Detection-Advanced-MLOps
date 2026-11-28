@@ -1,5 +1,13 @@
 name: ndr-platform
 
+# Two topologies, one file.
+#
+#   default        Zeek capture + the unified service on one host
+#                  (docker compose up --build)
+#   --profile hosted
+#                  The service stays hosted elsewhere; only Zeek and the
+#                  forwarder run on the monitored network
+#                  (NDR_URL=https://ndr.example.com NDR_API_KEY=... docker compose --profile hosted up --build)
 services:
   serving:
     build:
@@ -8,12 +16,14 @@ services:
     ports:
       - "8000:8000"
     environment:
-      NDR_DB_PATH: /app/data/realtime/ndr.db
-      NDR_ZEEK_LOG_DIR: /var/log/zeek
-      NDR_INGEST_ENABLED: "true"
-      NDR_SENSOR_MODE: ${NDR_SENSOR_MODE:-live}
-      NDR_CORS_ORIGINS: ${NDR_CORS_ORIGINS:-http://localhost:8000}
-      # Optional shared secret; when set, REST and WebSocket calls must present it.
+      # src.serving reads IDS_* (NDR_API_KEY is accepted as an alias).
+      IDS_DB_PATH: /app/data/ids.db
+      IDS_FRONTEND_DIST: /app/frontend/dist
+      IDS_ZEEK_ENABLED: "true"
+      IDS_ZEEK_LOG_DIR: /var/log/zeek
+      IDS_ZEEK_SENSOR_ID: ${IDS_ZEEK_SENSOR_ID:-local-sensor}
+      # Optional shared secret. Without it the data endpoints fail closed (503),
+      # which is deliberate: an unconfigured deployment must not serve data.
       NDR_API_KEY: ${NDR_API_KEY:-}
     volumes:
       - ndr-data:/app/data
@@ -24,7 +34,7 @@ services:
         - CMD
         - python
         - -c
-        - "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3).status == 200 else 1)"
+        - "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3).status == 200 else 1)"
       interval: 30s
       timeout: 5s
       start_period: 25s
@@ -45,6 +55,28 @@ services:
       - zeek-logs:/var/log/zeek
     depends_on:
       - serving
+    restart: unless-stopped
+
+  # Sensor-side agent for the hosted topology. It tails the shared Zeek volume
+  # and pushes records to a remote service; the API path is auto-detected.
+  forwarder:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.forwarder
+    profiles: ["hosted"]
+    environment:
+      # The forwarder itself refuses to start without both and says exactly what
+      # is missing, so Compose must not block the other services.
+      NDR_URL: ${NDR_URL:-}
+      NDR_API_KEY: ${NDR_API_KEY:-}
+      NDR_SENSOR_ID: ${NDR_SENSOR_ID:-zeek-sensor-01}
+      NDR_LOG_DIR: /var/log/zeek
+    command:
+      - "--follow"
+    volumes:
+      - zeek-logs:/var/log/zeek:ro
+    depends_on:
+      - sensor
     restart: unless-stopped
 
 volumes:

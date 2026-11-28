@@ -193,6 +193,57 @@ jobs:
           print("serving smoke test passed")
           PY
 
+      - name: Sensor forwarder feeds the deployed app
+        env:
+          IDS_ZEEK_LOG_DIR: /tmp/nids-ci/zeek
+        run: |
+          # The forwarder is the only component a customer runs, and it used to
+          # post to a path this app does not serve: every batch was a 404, so the
+          # dashboard stayed at zero. Drive it against this app for real.
+          mkdir -p /tmp/nids-ci/zeek
+          IDS_API_KEY=ci-serving-key IDS_DB_PATH=/tmp/nids-ci/forward.db \
+            python -m uvicorn src.serving.app:app --host 127.0.0.1 --port 8096 --log-level warning &
+          server_pid=$!
+          trap 'kill $server_pid' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8096/api/v1/health >/dev/null; then break; fi
+            sleep 1
+          done
+          PYTHONPATH="$GITHUB_WORKSPACE" NDR_API_KEY=ci-serving-key \
+            python scripts/zeek_forward.py \
+              --url http://127.0.0.1:8096 \
+              --log tests/fixtures/zeek/conn.log \
+              --log-type conn \
+              --sensor-id ci-forwarder \
+              --state /tmp/nids-ci/forward-state.json \
+              --insecure
+          python - <<'PY'
+          import json
+          import sys
+          import urllib.request
+
+          def call(path):
+              request = urllib.request.Request("http://127.0.0.1:8096" + path)
+              request.add_header("X-API-Key", "ci-serving-key")
+              with urllib.request.urlopen(request, timeout=10) as response:
+                  return json.load(response)
+
+          sensors = call("/api/v1/sensors")
+          print(json.dumps(sensors["summary"], indent=2))
+          online = [s for s in sensors["sensors"] if s["sensor_id"] == "ci-forwarder"]
+          if not online or online[0]["status"] != "online":
+              sys.exit(f"the forwarder must register as an online sensor: {sensors['sensors']}")
+          if sensors["summary"]["events"] < 2:
+              sys.exit(f"the forwarded fixture must be stored: {sensors['summary']}")
+
+          overview = call("/api/v1/metrics/overview")
+          if overview["totals"]["events"] < 2 or overview["totals"]["scored"] < 1:
+              sys.exit(f"the console would still show zero: {overview['totals']}")
+          print("counters:", overview["totals"]["events"], "events,",
+                overview["totals"]["scored"], "scored,",
+                overview["totals"]["attacks"], "attacks")
+          PY
+
   frontend:
     name: Frontend type-check and build
     runs-on: ubuntu-latest

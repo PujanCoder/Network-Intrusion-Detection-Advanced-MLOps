@@ -14,6 +14,7 @@ import time
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from typing import Literal
+from urllib.parse import urlparse
 
 from fastapi import (
     APIRouter,
@@ -293,13 +294,41 @@ def system_status(request: Request, x_api_key: str | None = Header(default=None)
     return system_payload(request.app.state, auth_method=method)
 
 
+def _origin_allowed(settings, websocket: WebSocket) -> bool:
+    """Reject cross-site WebSocket hijacking.
+
+    Browsers attach the session cookie to a handshake started by *any* page, and
+    WebSockets are exempt from the same-origin policy, so the server has to check
+    ``Origin`` itself. Non-browser clients (curl, the forwarder) send no Origin
+    and are still authenticated by the key or cookie.
+    """
+
+    if not settings.ws_origin_check:
+        return True
+    origin = websocket.headers.get("origin")
+    if not origin:
+        return True
+    parsed = urlparse(origin)
+    if not parsed.netloc:
+        return False
+    if parsed.netloc == websocket.headers.get("host", ""):
+        return True
+    allowed = {
+        item.strip().rstrip("/")
+        for item in str(settings.ws_allowed_origins).split(",")
+        if item.strip()
+    }
+    return f"{parsed.scheme}://{parsed.netloc}" in allowed
+
+
 @ws_router.websocket("/ws/alerts")
 async def alerts_socket(websocket: WebSocket) -> None:
     """Authenticated alert stream.
 
     Browsers authenticate with the HttpOnly session cookie, which the browser
     attaches to the same-origin handshake. Scripts may pass ``?api_key=`` instead.
-    Anything else is refused with close code 1008 before a byte is sent.
+    A foreign Origin, a missing session and a missing key are all refused with
+    close code 1008 before a byte is sent.
     """
 
     state = websocket.app.state
@@ -307,6 +336,13 @@ async def alerts_socket(websocket: WebSocket) -> None:
     if not settings.auth_configured:
         await websocket.accept()
         await websocket.close(code=1013)
+        return
+    if not _origin_allowed(settings, websocket):
+        log.warning(
+            "refused alert socket from origin %s", websocket.headers.get("origin")
+        )
+        await websocket.accept()
+        await websocket.close(code=1008)
         return
     provided = websocket.query_params.get("api_key") or websocket.headers.get("x-api-key") or ""
     authorised = False

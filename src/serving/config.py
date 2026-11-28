@@ -51,6 +51,13 @@ class Settings(BaseSettings):
     rate_window_s: int = 300
     sensor_stale_after_s: int = 300
     max_ws_clients: int = 64
+    # Extra origins allowed to open the alert WebSocket, comma separated. The
+    # dashboard is same-origin and needs no entry; this exists for a separate
+    # front-end host. Browsers attach cookies to cross-site handshakes, so an
+    # empty list must mean "same-origin only", never "no check".
+    ws_allowed_origins: str = ""
+    # Escape hatch for a proxy that rewrites Host. Leave true.
+    ws_origin_check: bool = True
 
     @property
     def api_key_source(self) -> str | None:

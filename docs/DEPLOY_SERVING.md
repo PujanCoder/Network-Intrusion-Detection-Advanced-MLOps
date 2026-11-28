@@ -107,6 +107,50 @@ curl -s $BASE/ | grep -o 'assets/index-[^"]*\.js'                # dashboard bun
 the tracked branch was not the one you pushed (Render follows
 `feature/realtime-ndr-platform`).
 
+## Connecting a sensor
+
+The service never reads a customer's network by itself; a Zeek sensor pushes to
+`POST /api/v1/zeek/ingest/records` with the same key the service holds. Use the
+bundled forwarder — it tails the logs, keeps a byte offset, sends only complete
+lines and reports per-batch counts.
+
+```bash
+# on the sensor host
+export NDR_URL=https://network-intrusion-detection-advanced.onrender.com
+export NDR_API_KEY=...                 # the deployment key, never committed
+python scripts/zeek_forward.py --log-dir /opt/zeek/logs/current --follow
+```
+
+```bash
+# same thing as a container (non-root, log volume read-only)
+docker build -f deploy/Dockerfile.forwarder -t ndr-forwarder .
+docker run --rm -e NDR_URL -e NDR_API_KEY -e NDR_SENSOR_ID=zeek-sensor-01 \
+    -v /opt/zeek/logs/current:/var/log/zeek:ro ndr-forwarder --follow
+```
+
+Or with the bundled Compose file, which runs Zeek and the forwarder together on
+the monitored network and leaves the service hosted:
+
+```bash
+NDR_URL=https://... NDR_API_KEY=... docker compose -f deploy/docker-compose.yml \
+    --profile hosted up --build
+```
+
+Verify from the service side that the sensor landed:
+
+```bash
+curl -s -H "X-API-Key: $NDR_API_KEY" $BASE/api/v1/sensors \
+  | jq '.summary, [.sensors[] | {sensor_id, status, status_reason, events, scored}]'
+curl -s -H "X-API-Key: $NDR_API_KEY" $BASE/api/v1/metrics/overview | jq '.totals'
+```
+
+`status` is `online` only while an event arrived within
+`IDS_SENSOR_STALE_AFTER_S` (default 300 s); `unknown` means the sensor is
+registered but has never delivered anything.
+
+Zeek must emit JSON (`redef LogAscii::use_json = T;`); TSV logs with a
+`#fields` header also work.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
@@ -116,5 +160,7 @@ the tracked branch was not the one you pushed (Render follows
 | Login succeeds, reads return 401 | `Secure` cookie over plain HTTP | use HTTPS or set `IDS_SESSION_COOKIE_SECURE=false` locally |
 | WebSocket closes with `1008` | no session and no `?api_key` | sign in first, or pass the key explicitly |
 | Dashboard empty, "No new network events received." | nothing ingested yet | push a sensor batch or enable local ingestion |
+| Dashboard at zero, `sensors 0/0`, forwarder logs `404` | the forwarder is posting to a path this app does not serve | run the bundled forwarder (it detects `/api/v1/zeek/ingest/records`) or pass `--endpoint` explicitly |
+| Sensor flips to `offline` while the forwarder runs | forwarder up but its log is idle, or batches are rejected | check `forwarder` logs and `POST /api/v1/zeek/ingest/records` responses (401 = key, 422 = payload) |
 | Everything zero after a deploy | SQLite on ephemeral disk | mount a disk at `/var/data` and set `IDS_DB_PATH` |
 | CICIDS `loaded: false` | artefacts missing | run `python scripts/fetch_models.py` in the build; it explains which check failed |
