@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from src.serving.predictor import predictor_state
+from src.serving.security import recent_auth_failures
 from src.serving.soc_store import SEVERITY_POLICY, DetectionFilters, SocStore
 from src.serving.status import (
     APP_NAME,
@@ -152,19 +153,36 @@ def sensor_payload(state: Any) -> dict[str, Any]:
     for sensor in sensors:
         sensor["is_local_ingestion"] = sensor["sensor_id"] == settings.zeek_sensor_id
     ingestion = ingestion_state(state)
+    registry = getattr(state, "sensor_registry", None)
+    diagnostics = {
+        "registered": registry.totals() if registry else {"sensors": 0, "heartbeats": 0, "events_sent": 0, "rejected": 0},
+        "batches": registry.recent_batches(limit=10) if registry else [],
+        "auth_failures": recent_auth_failures(5),
+        "model": {
+            "key": "zeek",
+            "loaded": zeek_model_state()["loaded"],
+            "error": zeek_model_state()["error"],
+            "threshold": zeek_model_state()["threshold"],
+            "experimental": True,
+        },
+    }
     return {
         "generated_at": _iso_now(),
         "stale_after_s": settings.sensor_stale_after_s,
         "summary": {
             "total": len(sensors),
+            "registered": sum(1 for s in sensors if s.get("registered")),
             "online": sum(1 for s in sensors if s["status"] == "online"),
+            "degraded": sum(1 for s in sensors if s["status"] == "degraded"),
             "offline": sum(1 for s in sensors if s["status"] == "offline"),
             "unknown": sum(1 for s in sensors if s["status"] == "unknown"),
+            "connected": sum(1 for s in sensors if s.get("connected")),
             "events": totals["events"],
             "dead_letters": totals["dead_letters"],
         },
         "sensors": sensors,
         "ingestion": ingestion,
+        "diagnostics": diagnostics,
         "expected": {
             "sensor_id": settings.zeek_sensor_id,
             "mode": "remote" if not settings.zeek_enabled else "local",
@@ -192,6 +210,7 @@ def overview_payload(state: Any, *, window_s: int | None = None) -> dict[str, An
     recent, _ = store.list_detections(filters, limit=12)
 
     last_event_age = _seconds_since(totals["last_event_ts"], now)
+    last_ingest_age = _seconds_since(totals.get("last_ingest_ts"), now)
     no_new_events = totals["events"] == 0
     return {
         "generated_at": _iso_now(),
@@ -211,20 +230,25 @@ def overview_payload(state: Any, *, window_s: int | None = None) -> dict[str, An
         },
         "activity": {
             "last_event_ts": totals["last_event_ts"],
+            "last_ingest_ts": totals.get("last_ingest_ts"),
             "seconds_since_event": None if last_event_age is None else round(last_event_age, 1),
+            "seconds_since_ingest": None if last_ingest_age is None else round(last_ingest_age, 1),
             "last_detection_ts": counts["last_detection_ts"],
             "no_new_events": no_new_events,
             "message": (
                 "No new network events received."
                 if no_new_events
-                else f"Last event {int(last_event_age or 0)}s ago"
+                else f"Last event received {int(last_ingest_age or 0)}s ago"
             ),
         },
         "sensors": {
             "total": len(sensors),
+            "registered": sum(1 for s in sensors if s.get("registered")),
             "online": sum(1 for s in sensors if s["status"] == "online"),
+            "degraded": sum(1 for s in sensors if s["status"] == "degraded"),
             "offline": sum(1 for s in sensors if s["status"] == "offline"),
             "unknown": sum(1 for s in sensors if s["status"] == "unknown"),
+            "connected": sum(1 for s in sensors if s.get("connected")),
             "stale_after_s": settings.sensor_stale_after_s,
             "items": sensors,
         },

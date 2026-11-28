@@ -22,6 +22,7 @@ from src.serving.config import Settings
 from src.serving.db import DetectionStore
 from src.serving.predictor import load_predictor
 from src.serving.routes import auth_routes, dashboard, ingest, soc, zeek
+from src.serving.sensor_registry import SensorRegistry
 from src.serving.soc_store import SocStore
 from src.serving.ws import Hub
 from src.serving.zeek_predictor import load_zeek_predictor
@@ -125,6 +126,7 @@ def create_app() -> FastAPI:
     app.state.settings = settings
     app.state.store = DetectionStore(settings.db_path)
     app.state.zeek_store = ZeekStore(settings.db_path)
+    app.state.sensor_registry = SensorRegistry(settings.db_path)
     app.state.soc_store = SocStore(settings.db_path)
     app.state.hub = Hub(settings.max_ws_clients)
     app.state.zeek_service = None
@@ -132,6 +134,7 @@ def create_app() -> FastAPI:
 
     app.include_router(ingest.router)
     app.include_router(zeek.router)
+    app.include_router(zeek.legacy_router)
     app.include_router(soc.router)
     app.include_router(soc.ws_router)
     app.include_router(auth_routes.router)

@@ -66,7 +66,10 @@ export function DetectionTable({
               </td>
               <td>
                 <div className={row.is_attack ? "pred-attack mono" : "pred-benign mono"}>{row.label}</div>
-                <div className="muted tiny">{row.status}</div>
+                <div className="muted tiny">
+                  {row.status}
+                  {row.replay ? " · replayed capture" : ""}
+                </div>
               </td>
               <td className="num mono">{confidence(row.confidence)}</td>
               <td>

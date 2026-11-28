@@ -23,10 +23,10 @@ CICIDS2017 intrusion-detection ML pipeline, which is still in the repository and
 | 10 rule-based behavioural detectors | Implemented, tested |
 | FastAPI REST + WebSocket API | Implemented, tested, executed |
 | React SOC console, 8 pages, cookie-authenticated live updates | Built, executed in a browser |
-| Authenticated remote ingestion (`POST /api/ingest/zeek`) | Implemented, tested |
+| Authenticated remote ingestion (`POST /api/v1/zeek/ingest/records`) + sensor heartbeat | Implemented, tested, executed end-to-end |
 | Hosted deployment — platform service (Render, Docker, `$PORT`, persistent disk) | Configured (`render.yaml`), see [`docs/DEPLOY_RENDER.md`](docs/DEPLOY_RENDER.md) |
 | Hosted deployment — one service for dashboard + API (`src.serving`, `/api/v1`, `/ws/alerts`) | Verified in a container and on Render, see [`docs/DEPLOY_SERVING.md`](docs/DEPLOY_SERVING.md) |
-| 201 automated tests | Passing |
+| 224 automated tests | Passing |
 | Batch CICIDS2017 pipeline (MLflow/DagsHub/DVC) | Preserved |
 | Live Zeek capture on a real interface | **Not verified here** (no Zeek in this container) |
 
@@ -195,7 +195,7 @@ failure (CI sets it after a successful `dvc pull`).
 | GET | `/api/model` | live model vs batch model, runtime counters |
 | GET | `/api/detections` | rule hit counts and detector catalogue |
 | GET | `/api/sensors` | sensor state, ingestion offsets, DB/API/WS status, processing delay |
-| POST | `/api/ingest/zeek` | authenticated push of Zeek records from a remote sensor (requires `NDR_API_KEY`) |
+| POST | `/api/v1/zeek/ingest/records` | authenticated push of raw Zeek records from a sensor (requires `X-API-Key`) |
 | WS | `/api/ws` | `hello`, `event`, `metrics`, `ping` |
 
 ---
@@ -212,7 +212,7 @@ stored records; with no traffic the pages say **"No new network events received.
 | Live monitoring | `/#/live` | WebSocket stream (polling fallback) with timestamp, endpoints, ports, proto/state, label, confidence, severity, model; pause/clear; stream health |
 | Threat detection | `/#/threats` | attacks only, severity bands with counts, model/label filters, distribution chart, click-through to evidence |
 | Detection investigation | `/#/investigate` | search by IP/label/service/sensor, severity/model/status/time filters, pagination, full-record drawer (probabilities + original Zeek JSON), CSV export |
-| Network sensors | `/#/sensors` | per-sensor events/scored/unclassified/attacks/duplicates/dead letters, last event, liveness verdict and reason, expected configuration |
+| Network sensors | `/#/sensors` | per-sensor events/scored/unclassified/attacks/duplicates/rejected, last event, heartbeat and agent identity, liveness verdict and reason, ingestion diagnostics, auth failures, recent batches |
 | Model monitoring | `/#/models` | CICIDS2017 and Zeek models side by side: estimator, version, schema, classes, counters, last inference, latency policy, explicit "experimental" banner |
 | System health | `/#/system` | application status, uptime, database integrity, WebSocket, deployed commit and branch, component list, endpoint map |
 | Traffic analytics | `/#/analytics` | 24 h volume, protocols, log types, top sources/destinations, confidence histogram |
@@ -230,8 +230,14 @@ free-plan caveats, sensor forwarding and verification — is in
 ```bash
 # on the sensor host, with the same NDR_API_KEY the service uses
 python scripts/zeek_forward.py --url https://<service>.onrender.com \
-    --log /opt/zeek/logs/current/conn.log --follow
+    --log-dir /opt/zeek/logs/current --self-test     # prove the path first
+python scripts/zeek_forward.py --url https://<service>.onrender.com \
+    --log-dir /opt/zeek/logs/current --follow        # then tail for real
 ```
+
+The agent heartbeats every 30 s, persists byte offsets per log file (surviving
+restarts and Zeek rotation) and retries transient failures. Full runbook,
+endpoint table and troubleshooting: [`docs/INGESTION.md`](docs/INGESTION.md).
 
 ### The production service (`src.serving`, `/api/v1`)
 

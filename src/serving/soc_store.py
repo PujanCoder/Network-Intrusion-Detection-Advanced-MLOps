@@ -112,6 +112,20 @@ def severity_of(is_attack: Any, confidence: Any, *, scored: bool = True) -> str:
     return "LOW"
 
 
+def _age_seconds(value: str | None, now: datetime) -> float | None:
+    """Seconds since a stored ISO timestamp, or None when it cannot be parsed."""
+
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return max(0.0, (now - parsed).total_seconds())
+
+
 def _iso(value: Any) -> str | None:
     """Normalise a stored timestamp to UTC ISO-8601 (strings sort correctly)."""
 
@@ -243,6 +257,10 @@ class SocStore:
                 "experimental": _MODEL_NAMES[row["source"]]["experimental"],
             },
             "explanation": self._explanation(row),
+            "replay": bool(
+                raw.get("_replay")
+                or (isinstance(raw.get("raw"), dict) and raw["raw"].get("_replay"))
+            ),
         }
         if detail:
             record["probabilities"] = json.loads(row["probabilities_json"] or "null")
@@ -426,13 +444,16 @@ class SocStore:
     def sensors(self, *, stale_after_s: int) -> list[dict[str, Any]]:
         """Per-sensor counters plus an explicit liveness verdict.
 
-        A sensor is online only when the deployment heard from it recently; a
-        row in the database proves it existed, not that it is alive.
+        Two tables describe a sensor: ``zeek_ingestion_status`` (written when events
+        land) and ``zeek_sensors`` (written by heartbeats and batches). Merging them
+        is what makes "connected but quiet" distinguishable from "nothing deployed".
+        Liveness is always a timestamp comparison against ``stale_after_s``; no row
+        is ever marked online because it exists.
         """
 
         now = datetime.now(timezone.utc)
         with self._read() as conn:
-            rows = conn.execute(
+            status_rows = conn.execute(
                 """
                 SELECT s.sensor_id, s.last_seen_ts, s.last_ingested_at, s.last_error,
                        s.events_ingested, s.events_duplicate, s.dead_letters,
@@ -443,31 +464,71 @@ class SocStore:
                        (SELECT COUNT(*) FROM zeek_detections d WHERE d.sensor_id = s.sensor_id AND d.is_attack=1) AS attacks,
                        (SELECT COUNT(*) FROM zeek_dead_letters dl WHERE dl.sensor_id = s.sensor_id) AS dead_letter_rows
                   FROM zeek_ingestion_status s
-                 ORDER BY s.updated_at DESC
                 """
             ).fetchall()
+            registry_rows = []
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='zeek_sensors'"
+            ).fetchone():
+                registry_rows = conn.execute("SELECT * FROM zeek_sensors").fetchall()
 
-        result = []
-        for row in rows:
-            last = _iso(row["last_ingested_at"])
-            age = None
-            if last:
-                age = max(0.0, (now - datetime.fromisoformat(last)).total_seconds())
-            if age is None:
-                status, reason = "unknown", "no ingestion recorded"
-            elif age <= stale_after_s:
-                status, reason = "online", f"ingested an event {int(age)}s ago"
-            else:
-                status, reason = "offline", f"silent for {int(age)}s (threshold {stale_after_s}s)"
-            result.append(
+        merged: dict[str, dict[str, Any]] = {}
+
+        def entry(sensor_id: str) -> dict[str, Any]:
+            return merged.setdefault(
+                sensor_id,
                 {
-                    "sensor_id": row["sensor_id"],
-                    "status": status,
-                    "status_reason": reason,
-                    "seconds_since_ingest": None if age is None else round(age, 1),
+                    "sensor_id": sensor_id,
+                    "registered": False,
+                    "hostname": None,
+                    "agent_version": None,
+                    "agent_state": None,
+                    "log_paths": [],
+                    "last_seen_ip": None,
+                    "heartbeats": 0,
+                    "last_heartbeat_at": None,
+                    "last_ingested_at": None,
+                    "last_seen_ts": None,
+                    "last_error": None,
+                    "last_error_at": None,
+                    "events": 0,
+                    "events_sent": 0,
+                    "rejected_sent": 0,
+                    "detections": 0,
+                    "scored": 0,
+                    "unclassified": 0,
+                    "attacks": 0,
+                    "duplicates": 0,
+                    "dead_letters": 0,
+                },
+            )
+
+        for row in registry_rows:
+            item = entry(row["sensor_id"])
+            item.update(
+                {
+                    "registered": True,
+                    "hostname": row["hostname"],
+                    "agent_version": row["agent_version"],
+                    "agent_state": row["agent_state"],
+                    "log_paths": json.loads(row["log_paths_json"]) if row["log_paths_json"] else [],
+                    "last_seen_ip": row["last_seen_ip"],
+                    "heartbeats": int(row["heartbeats"]),
+                    "last_heartbeat_at": _iso(row["last_heartbeat_at"]),
+                    "events_sent": int(row["events_sent"]),
+                    "rejected_sent": int(row["rejected_sent"]),
+                }
+            )
+            if row["last_error"]:
+                item["last_error"] = row["last_error"]
+                item["last_error_at"] = _iso(row["last_error_at"])
+
+        for row in status_rows:
+            item = entry(row["sensor_id"])
+            item.update(
+                {
                     "last_seen_ts": _iso(row["last_seen_ts"]),
-                    "last_ingested_at": last,
-                    "last_error": row["last_error"],
+                    "last_ingested_at": _iso(row["last_ingested_at"]),
                     "events": int(row["events"]),
                     "detections": int(row["detections"]),
                     "scored": int(row["scored"]),
@@ -477,6 +538,40 @@ class SocStore:
                     "dead_letters": max(int(row["dead_letters"]), int(row["dead_letter_rows"])),
                 }
             )
+            if row["last_error"] and not item["last_error"]:
+                item["last_error"] = row["last_error"]
+
+        result = []
+        for item in merged.values():
+            ingest_age = _age_seconds(item["last_ingested_at"], now)
+            heartbeat_age = _age_seconds(item["last_heartbeat_at"], now)
+            item["seconds_since_ingest"] = None if ingest_age is None else round(ingest_age, 1)
+            item["heartbeat_age_s"] = None if heartbeat_age is None else round(heartbeat_age, 1)
+
+            if ingest_age is not None and ingest_age <= stale_after_s:
+                status = "online"
+                reason = f"delivered an event {int(ingest_age)}s ago"
+            elif heartbeat_age is not None and heartbeat_age <= stale_after_s:
+                status = "degraded"
+                quiet = "no events yet" if ingest_age is None else f"no events for {int(ingest_age)}s"
+                reason = f"agent heartbeat {int(heartbeat_age)}s ago, {quiet}"
+            elif ingest_age is not None or heartbeat_age is not None:
+                last = min(
+                    (age for age in (ingest_age, heartbeat_age) if age is not None),
+                    default=None,
+                )
+                status = "offline"
+                reason = f"silent for {int(last or 0)}s (threshold {stale_after_s}s)"
+            else:
+                status = "unknown"
+                reason = "registered, no heartbeat or events recorded"
+
+            item["status"] = status
+            item["status_reason"] = reason
+            item["connected"] = status in ("online", "degraded")
+            result.append(item)
+
+        result.sort(key=lambda row: (row["status"] == "online", row["status"] == "degraded"), reverse=True)
         return result
 
     def totals(self) -> dict[str, Any]:
@@ -488,11 +583,15 @@ class SocStore:
             }
             dead_letters = conn.execute("SELECT COUNT(*) c FROM zeek_dead_letters").fetchone()["c"]
             last_event = conn.execute("SELECT MAX(ts) ts FROM zeek_events").fetchone()["ts"]
+            last_ingest = conn.execute("SELECT MAX(ingested_at) ts FROM zeek_events").fetchone()["ts"]
         return {
             "events": int(events),
             "by_log_type": by_log_type,
             "dead_letters": int(dead_letters),
+            # Event time (what Zeek saw) and arrival time (when we stored it) are
+            # different clocks: a replayed capture has an old ts and a fresh ingest.
             "last_event_ts": _iso(last_event),
+            "last_ingest_ts": _iso(last_ingest),
         }
 
     def model_runtime(self) -> dict[str, dict[str, Any]]:
