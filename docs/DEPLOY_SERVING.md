@@ -107,6 +107,12 @@ curl -s $BASE/ | grep -o 'assets/index-[^"]*\.js'                # dashboard bun
 the tracked branch was not the one you pushed (Render follows
 `feature/realtime-ndr-platform`).
 
+Every setting above is also accepted under its `NDR_` spelling
+(`NDR_DB_PATH`, `NDR_ZEEK_LOG_DIR`, `NDR_ZEEK_ENABLED`, `NDR_RETENTION_DAYS`,
+`NDR_MODEL_PATH`, `NDR_SENSOR_ID`, …); the `IDS_` spelling wins if both are set.
+The blueprints use `NDR_`, so keep both spellings working rather than renaming
+keys in one place.
+
 ## Connecting a sensor
 
 The service never reads a customer's network by itself; a Zeek sensor pushes to

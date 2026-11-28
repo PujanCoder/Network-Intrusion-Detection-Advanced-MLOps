@@ -27,7 +27,7 @@ CICIDS2017 intrusion-detection ML pipeline, which is still in the repository and
 | Sensor forwarder (tailing agent, container image, endpoint auto-detection) | Implemented, tested |
 | Hosted deployment — platform service (Render, Docker, `$PORT`, persistent disk) | Configured (`render.yaml`), see [`docs/DEPLOY_RENDER.md`](docs/DEPLOY_RENDER.md) |
 | Hosted deployment — one service for dashboard + API (`src.serving`, `/api/v1`, `/ws/alerts`) | Verified in a container and on Render, see [`docs/DEPLOY_SERVING.md`](docs/DEPLOY_SERVING.md) |
-| 216 automated tests | Passing |
+| 233 automated tests | Passing |
 | Batch CICIDS2017 pipeline (MLflow/DagsHub/DVC) | Preserved |
 | Live Zeek capture on a real interface | **Not verified here** (no Zeek in this container) |
 
@@ -130,6 +130,7 @@ Zeek conn.log ──► reader.py ──► zeek_parser.py ──► features.py
 | UNSW-NB15 official test | precision 0.941 · recall 0.937 · F1 0.939 · FPR 0.125 |
 | NSL-KDD official test | precision 0.943 · recall 0.492 · F1 0.647 · FPR 0.039 |
 | Zero-day probe (trained without NSL-KDD) | recall 0.00 at 0.00 FPR — does not transfer |
+| Serving decision | a flow is an attack only when `1 - P(BENIGN) ≥ 0.95`, the tuned threshold stored in the bundle and reported above; the API returns `attack_probability` and `decision_threshold` alongside the label |
 | Inference latency | p50 2.23 ms, p95 2.92 ms, 432 flows/s (2,000 flows, measured) |
 
 Retrain:

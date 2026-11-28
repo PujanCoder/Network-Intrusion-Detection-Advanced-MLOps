@@ -6,25 +6,54 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="IDS_", extra="ignore")
+    model_config = SettingsConfigDict(env_prefix="IDS_", extra="ignore", populate_by_name=True)
 
     # The platform secret is called NDR_API_KEY; this app historically used
     # IDS_API_KEY. Accepting both lets one Render secret configure both apps.
     api_key: str = Field(default="", validation_alias=AliasChoices("IDS_API_KEY", "NDR_API_KEY"))
     # Declared for operators who set IDS_MODEL_PATH; src.serving.predictor owns the
     # actual resolution (repository-root relative, env overridable).
-    model_path: Path = Path("models/best_model.joblib")
-    preprocessor_path: Path = Path("models/preprocessor.joblib")
-    db_path: Path = Path("data/ids.db")
+    # The deployment blueprints and every guide spell these NDR_*, so both
+    # spellings are accepted. A key that is silently ignored is worse than a
+    # missing one: render.yaml once pointed the database at the persistent disk
+    # with NDR_DB_PATH while this app read IDS_DB_PATH, so state was written to
+    # the ephemeral container path and every deploy wiped the console back to 0.
+    model_path: Path = Field(
+        default=Path("models/best_model.joblib"),
+        validation_alias=AliasChoices("IDS_MODEL_PATH", "NDR_MODEL_PATH"),
+    )
+    preprocessor_path: Path = Field(
+        default=Path("models/preprocessor.joblib"),
+        validation_alias=AliasChoices("IDS_PREPROCESSOR_PATH", "NDR_PREPROCESSOR_PATH"),
+    )
+    db_path: Path = Field(
+        default=Path("data/ids.db"),
+        validation_alias=AliasChoices("IDS_DB_PATH", "NDR_DB_PATH"),
+    )
 
     # Zeek ingestion (Phase 2+)
-    zeek_enabled: bool = False
-    zeek_model_path: Path = Path("models/zeek/zeek_model.joblib")
-    zeek_log_dir: Path = Path("data/interim/zeek/current")
+    zeek_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("IDS_ZEEK_ENABLED", "NDR_ZEEK_ENABLED"),
+    )
+    zeek_model_path: Path = Field(
+        default=Path("models/zeek/zeek_model.joblib"),
+        validation_alias=AliasChoices("IDS_ZEEK_MODEL_PATH", "NDR_ZEEK_MODEL_PATH"),
+    )
+    zeek_log_dir: Path = Field(
+        default=Path("data/interim/zeek/current"),
+        validation_alias=AliasChoices("IDS_ZEEK_LOG_DIR", "NDR_ZEEK_LOG_DIR"),
+    )
     zeek_poll_interval: float = 1.0
-    zeek_sensor_id: str = "local-sensor"
+    zeek_sensor_id: str = Field(
+        default="local-sensor",
+        validation_alias=AliasChoices("IDS_ZEEK_SENSOR_ID", "NDR_SENSOR_ID"),
+    )
     zeek_log_types: str = "conn,dns,http,ssl,files,notice"
-    zeek_retention_days: int = 14
+    zeek_retention_days: int = Field(
+        default=14,
+        validation_alias=AliasChoices("IDS_ZEEK_RETENTION_DAYS", "NDR_RETENTION_DAYS"),
+    )
     zeek_pcap_dir: Path = Path("data/raw/pcap")
     zeek_run_dir: Path = Path("data/interim/zeek/runs")
     zeek_bin: str = "zeek"

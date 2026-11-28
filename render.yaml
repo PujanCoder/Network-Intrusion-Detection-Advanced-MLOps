@@ -30,18 +30,20 @@ services:
       - key: NDR_ZEEK_LOG_DIR
         value: /var/data/zeek
       # No Zeek process runs inside this container; events arrive over HTTPS.
-      - key: NDR_INGEST_ENABLED
+      # The in-process log tailer stays off (NDR_ZEEK_ENABLED is honoured by
+      # src.serving; NDR_INGEST_ENABLED/NDR_SENSOR_MODE belong to the legacy app).
+      - key: NDR_ZEEK_ENABLED
         value: "false"
-      - key: NDR_SENSOR_MODE
-        value: remote
       - key: NDR_FRONTEND_DIST
         value: /app/frontend/dist
       - key: NDR_RETENTION_DAYS
         value: "30"
       # Secrets: set the values in the Render dashboard, never in git.
-      # NDR_API_KEY also enables POST /api/ingest/zeek (it fails closed without it).
+      # NDR_API_KEY also enables POST /api/v1/zeek/ingest/records (it fails
+      # closed with 503 without it).
       - key: NDR_API_KEY
         sync: false
-      # Optional: restrict browser access if you host the dashboard elsewhere.
-      # - key: NDR_CORS_ORIGINS
+      # Optional: allow a dashboard hosted on another origin to open the alert
+      # socket. Same-origin needs no entry; foreign origins are refused.
+      # - key: IDS_WS_ALLOWED_ORIGINS
       #   value: https://your-dashboard.example.com

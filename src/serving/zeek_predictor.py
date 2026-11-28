@@ -71,7 +71,13 @@ class ZeekConnPredictor:
             )
         self.schema_version = str(bundle.get("schema_version") or "zeek_conn_v1")
         self.classes = [str(c) for c in getattr(self.model, "classes_", bundle.get("classes", []))]
-        self.threshold = bundle.get("threshold")
+        # Tuned on the validation split by the training pipeline and stored in
+        # the bundle; serving ignored it and treated every argmax as an attack.
+        raw_threshold = bundle.get("threshold")
+        self.threshold = float(raw_threshold) if isinstance(raw_threshold, (int, float)) else None
+        self.benign_label = next(
+            (c for c in self.classes if c.upper() in {"BENIGN", "NORMAL"}), None
+        )
         self.metadata = bundle.get("metadata") or {}
         self.version = str(
             bundle.get("model_version")
@@ -127,20 +133,29 @@ class ZeekConnPredictor:
         # The model was trained on a plain numpy matrix; feed the same shape or
         # sklearn warns about mismatched feature names.
         frame = np.array([[features[name] for name in self.feature_names]], dtype=float)
-        pred = self.model.predict(frame)[0]
+        pred = str(self.model.predict(frame)[0])
         out: dict[str, Any] = {
-            "label": str(pred),
+            "label": pred,
             "schema_version": self.schema_version,
             "confidence": None,
             "probabilities": None,
-            "is_attack": str(pred).upper() not in {"BENIGN", "NORMAL"},
+            "attack_probability": None,
+            "decision_threshold": self.threshold,
+            "is_attack": pred.upper() not in {"BENIGN", "NORMAL"},
             "status": "scored",
             "reason": None,
         }
         if hasattr(self.model, "predict_proba"):
             probs = self.model.predict_proba(frame)[0]
+            probabilities = {str(c): float(p) for c, p in zip(self.classes, probs)}
             out["confidence"] = float(max(probs))
-            out["probabilities"] = {str(c): float(p) for c, p in zip(self.classes, probs)}
+            out["probabilities"] = probabilities
+            if self.benign_label is not None and self.threshold is not None:
+                attack_probability = 1.0 - probabilities.get(self.benign_label, 0.0)
+                out["attack_probability"] = attack_probability
+                if attack_probability < self.threshold:
+                    out["label"] = self.benign_label
+                    out["is_attack"] = False
         return out
 
 

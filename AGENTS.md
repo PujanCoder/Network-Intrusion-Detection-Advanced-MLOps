@@ -11,7 +11,7 @@ Repository notes for automated agents and contributors.
 ## Commands
 
 ```bash
-# tests (216)
+# tests (233)
 PYTHONPATH=$PWD python -m pytest tests/ -q
 
 # remote-ingestion smoke test against a running API (the path is auto-detected)
@@ -20,6 +20,9 @@ NDR_API_KEY=dev-key PYTHONPATH=$PWD python scripts/zeek_forward.py \
 
 # forwarder contract tests (endpoint detection, offsets, partial lines)
 PYTHONPATH=$PWD python -m pytest tests/test_zeek_forwarder.py -q
+
+# blueprint/env contract (every render.yaml key must reach Settings)
+PYTHONPATH=$PWD python -m pytest tests/test_serving_env_contract.py -q
 
 # backend + built dashboard (production app, sign in with the key)
 cd frontend && npm run build && cd ..
