@@ -45,6 +45,20 @@ def _int(value: Any) -> int | None:
     return None if number is None else int(number)
 
 
+def _configured_threshold() -> float | None:
+    """``IDS_ZEEK_THRESHOLD`` overrides the bundle's tuned operating point."""
+
+    raw = os.getenv("IDS_ZEEK_THRESHOLD")
+    if raw in (None, ""):
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        log.warning("ignoring IDS_ZEEK_THRESHOLD=%r: not a number", raw)
+        return None
+    return value if 0.0 <= value <= 1.0 else None
+
+
 def resolve_model_path(configured: Path | str | None) -> Path:
     """Configured path, resolved against the repository root when relative.
 
@@ -71,7 +85,8 @@ class ZeekConnPredictor:
             )
         self.schema_version = str(bundle.get("schema_version") or "zeek_conn_v1")
         self.classes = [str(c) for c in getattr(self.model, "classes_", bundle.get("classes", []))]
-        self.threshold = bundle.get("threshold")
+        override = _configured_threshold()
+        self.threshold = override if override is not None else bundle.get("threshold")
         self.metadata = bundle.get("metadata") or {}
         self.version = str(
             bundle.get("model_version")
@@ -127,20 +142,59 @@ class ZeekConnPredictor:
         # The model was trained on a plain numpy matrix; feed the same shape or
         # sklearn warns about mismatched feature names.
         frame = np.array([[features[name] for name in self.feature_names]], dtype=float)
-        pred = self.model.predict(frame)[0]
+        pred = str(self.model.predict(frame)[0])
         out: dict[str, Any] = {
-            "label": str(pred),
+            "label": pred,
+            "raw_label": pred,
             "schema_version": self.schema_version,
             "confidence": None,
             "probabilities": None,
-            "is_attack": str(pred).upper() not in {"BENIGN", "NORMAL"},
+            "is_attack": pred.upper() not in {"BENIGN", "NORMAL"},
             "status": "scored",
             "reason": None,
+            "threshold": self.threshold,
         }
-        if hasattr(self.model, "predict_proba"):
-            probs = self.model.predict_proba(frame)[0]
+        if not hasattr(self.model, "predict_proba"):
+            return out
+
+        probs = self.model.predict_proba(frame)[0]
+        out["probabilities"] = {str(c): float(p) for c, p in zip(self.classes, probs)}
+        benign_index = next((i for i, c in enumerate(self.classes) if c.upper() == "BENIGN"), None)
+        if benign_index is None:
             out["confidence"] = float(max(probs))
-            out["probabilities"] = {str(c): float(p) for c, p in zip(self.classes, probs)}
+            return out
+
+        # The training pipeline selects an operating point on the validation
+        # split and tunes this threshold for a false-positive budget
+        # (src.realtime.training.apply_threshold). Serving must apply the same
+        # gate, otherwise every low-confidence argmax becomes an "attack".
+        malicious_score = 1.0 - float(probs[benign_index])
+        out["malicious_score"] = malicious_score
+        threshold = self.threshold
+        if threshold is None:
+            out["label"] = pred
+            out["confidence"] = float(max(probs))
+            return out
+
+        if malicious_score < float(threshold):
+            out["label"] = "BENIGN"
+            out["is_attack"] = False
+            out["confidence"] = float(probs[benign_index])
+            out["threshold_gated"] = True
+            out["reason"] = (
+                f"malicious_score {malicious_score:.3f} < operating threshold {float(threshold):.2f}; "
+                f"argmax was {pred}"
+            )
+            return out
+
+        top_non_benign = max(
+            (i for i in range(len(self.classes)) if i != benign_index),
+            key=lambda i: probs[i],
+        )
+        out["label"] = self.classes[top_non_benign]
+        out["is_attack"] = True
+        out["confidence"] = float(probs[top_non_benign])
+        out["threshold_gated"] = False
         return out
 
 

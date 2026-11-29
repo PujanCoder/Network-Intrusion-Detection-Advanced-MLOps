@@ -123,3 +123,40 @@ PYTHONPATH=$PWD python -m src.realtime.training --output-dir models/zeek
 - Detection results are decision support: in-distribution F1 ≈ 0.97, but cross-dataset
   transfer is weak and the zero-day probe scores 0 recall. Do not describe the model as
   production-ready.
+
+## Ingestion pipeline (Phase 2)
+
+- The hosted service never sees your network: events arrive because
+  `scripts/zeek_forward.py` runs on the Zeek host and posts raw records to
+  `POST /api/v1/zeek/ingest/records` (plus `POST /api/v1/zeek/sensors/heartbeat`
+  every 30 s). Both need `X-API-Key`; a browser session cookie cannot write.
+- `POST /api/ingest/zeek` (the v1 docs path) is gone; it now answers `410 endpoint_moved`
+  with the replacement calls. Any agent or script that still posts there delivers nothing.
+  Runbook and symptom table: `docs/INGESTION.md`.
+- Sensor liveness is timestamp arithmetic, never row existence
+  (`src/serving/soc_store.py::sensors`): `online` = event inside
+  `NDR_SENSOR_STALE_AFTER_S`, `degraded` = heartbeat only, `offline` = both stale.
+  Heartbeats/staleness come from `src/serving/sensor_registry.py` (`zeek_sensors`,
+  `zeek_ingest_batches`), which is separate from `zeek_ingestion_status` (event counts).
+- Render sets `NDR_DB_PATH`, `NDR_ZEEK_LOG_DIR`, `NDR_INGEST_ENABLED`, `NDR_SENSOR_STALE_AFTER_S`.
+  `Settings` uses `env_prefix="IDS_"`, so every one of those names needs an explicit
+  `AliasChoices(..., "NDR_...")` — without it they are silently ignored and the SQLite file
+  lands in the ephemeral container filesystem instead of the mounted disk.
+- Serving applies the bundle's tuned operating threshold
+  (`malicious_score = 1 - P(BENIGN) >= 0.95`, same rule as
+  `src.realtime.training.apply_threshold`), not the raw argmax. Below it the record is
+  BENIGN with `raw_label`/`threshold_gated`/`reason` preserved. The synthetic Zeek model
+  scores ordinary traffic as `Exploit` at 0.67-0.91, so without the gate most benign flows
+  were reported as attacks. `IDS_ZEEK_THRESHOLD` overrides it for experiments.
+- Ingest auth is `Depends(require_key_dependency)` on the router, so a bad key returns
+  `401 invalid_api_key` before Pydantic body validation (a 422 would leak the schema and
+  confuse a misconfigured sensor). Rejections are logged and exposed on the Network sensors
+  page (`recent_auth_failures`), never including the presented key.
+- Per-record isolation: a malformed record is dead-lettered with its reason and the batch
+  still returns 200 with `rejected`/`errors[]`. Batch-level type validation would otherwise
+  turn one bad line into a 422 for the whole batch.
+- `dry_run: true` normalises and scores but writes nothing; `zeek_forward.py --self-test`
+  uses it to prove a deployment (`heartbeat` + one record) before traffic exists.
+- `frontend/dist` is committed, so any dashboard change needs `cd frontend && npm run build`
+  committed alongside the source, otherwise the deployed bundle keeps the old UI.
+

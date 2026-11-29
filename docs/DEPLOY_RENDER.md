@@ -9,7 +9,7 @@ network you want to monitor and pushes records to that service over HTTPS.
  ┌──────────────────────────┐                ┌───────────────────────────────┐
  │ Zeek (conn.log / dns.log)│                │  ndr-platform (Docker)        │
  │        │                 │  HTTPS POST    │  ┌─────────────────────────┐  │
- │        ▼                 │ ─────────────► │  │ FastAPI /api/ingest/zeek│  │
+ │        ▼                 │ ─────────────► │  │ FastAPI /api/v1/zeek/...│  │
  │ scripts/zeek_forward.py  │  X-API-Key     │  │  ├ feature extraction   │  │
  └──────────────────────────┘                │  │  ├ zeek_model.joblib    │  │
                                              │  │  ├ behavioural detectors│  │
@@ -108,47 +108,50 @@ The honest summary: **durable event history on Render requires a paid plan.**
 BASE=https://ndr-platform.onrender.com
 KEY=...   # the NDR_API_KEY you configured
 
-curl -s $BASE/api/health | jq '{status, model_loaded, database, remote_ingest_enabled}'
-curl -s -H "X-API-Key: $KEY" $BASE/api/overview | jq '.total_events'
-curl -s -H "X-API-Key: $KEY" $BASE/api/events?limit=5 | jq '.items | length'
-curl -s -H "X-API-Key: $KEY" "$BASE/api/analytics?window=900" | jq 'keys'
-curl -s -H "X-API-Key: $KEY" "$BASE/api/events/export.csv" | head -3
+curl -s $BASE/api/v1/health | jq '{status, build, components: {auth: .components.auth, database: .components.database}}'
+curl -s -H "X-API-Key: $KEY" $BASE/api/v1/metrics/overview | jq '.totals'
+curl -s -H "X-API-Key: $KEY" $BASE/api/v1/zeek/ingest/status | jq '{counts, registry, hints}'
 ```
 
-`/api/health` is deliberately unauthenticated so the platform health check and
-the CI verifier can read it; it exposes only status, uptime, model flag and DB
-integrity, never event contents.
+`/api/v1/health` is deliberately unauthenticated so the platform health check and
+the CI verifier can read it; it exposes only status, build metadata, model flags
+and DB integrity, never event contents.
 
-Open `https://ndr-platform.onrender.com` — the dashboard prompts for the API key,
-then connects to `wss://…/api/ws?api_key=…` (the client upgrades `ws:` to `wss:`
-automatically on HTTPS pages).
+Open `https://ndr-platform.onrender.com` — the dashboard asks for the API key
+once, exchanges it for an HttpOnly session cookie (the key is never stored in the
+browser) and connects to `wss://…/ws/alerts` with that cookie.
 
-## 6. Connect your local Zeek sensor
+## 6. Connect your Zeek sensor
 
-On the sensor host:
+Full runbook, including the `--self-test` step, systemd unit and troubleshooting
+table: **[docs/INGESTION.md](INGESTION.md)**.
+
+Short version, on the sensor host:
 
 ```bash
 # 1. Make Zeek emit JSON so records map cleanly onto the API schema
 echo 'redef LogAscii::use_json = T;' | sudo tee -a /opt/zeek/share/zeek/site/local.zeek
 sudo /opt/zeek/bin/zeekctl deploy
 
-# 2. Forward new conn.log records (offset is persisted in ~/.ndr-forward-state.json)
+# 2. Prove the path (heartbeat + one dry-run record, nothing stored)
 export NDR_API_KEY=...            # same key as the Render service
-python scripts/zeek_forward.py \
-    --url https://ndr-platform.onrender.com \
-    --log /opt/zeek/logs/current/conn.log \
-    --follow
+python scripts/zeek_forward.py --url $BASE --log-dir /opt/zeek/logs/current --self-test
+
+# 3. Tail for real (offset + inode persisted, survives restarts and rotation)
+python scripts/zeek_forward.py --url $BASE --log-dir /opt/zeek/logs/current --follow
 ```
 
-The forwarder only sends complete lines, resumes from its saved offset, refuses
-plain HTTP unless `--insecure` is passed for a lab, and reports per-batch counts
-(`inserted`, `duplicates`, `predictions`, `alerts`, `rejected`). Server-side,
-records are de-duplicated by event uid, so replaying a file never double-counts.
+The agent posts to `POST /api/v1/zeek/sensors/heartbeat` every 30 s and
+`POST /api/v1/zeek/ingest/records` for each batch, both with `X-API-Key`. It only
+sends complete lines, resumes from its saved offset, restarts a file from the top
+when Zeek rotates it, and refuses plain HTTP unless `--insecure` is passed for a
+lab. Server-side, records are de-duplicated by event uid, so replaying a file
+never double-counts.
 
 A single push can be tested without a sensor:
 
 ```bash
-curl -s -X POST $BASE/api/ingest/zeek \
+curl -s -X POST $BASE/api/v1/zeek/ingest/records \
   -H "X-API-Key: $KEY" -H 'Content-Type: application/json' \
   -d '{"sensor_id":"manual","log_type":"conn","records":[{
         "ts":1700000000.0,"uid":"Cmanual000001",
@@ -158,8 +161,8 @@ curl -s -X POST $BASE/api/ingest/zeek \
 ```
 
 Ingestion fails closed: with `NDR_API_KEY` unset the endpoint returns **503**;
-with a wrong key it returns **401**; unknown log types return **422**; batches
-above the limit return **413**.
+with a wrong key it returns **401** (logged, and listed under "Authentication
+failures" on the Network sensors page); a batch above 500 records returns **422**.
 
 ## 7. CI/CD
 
@@ -198,6 +201,6 @@ health verification.
 | Build fails at `npm ci` | `package-lock.json` out of sync | run `npm install` in `frontend/` and commit the lockfile |
 | `/api/health` returns `model_loaded: false` | model file missing from the image | rebuild; `models/zeek/zeek_model.joblib` must be tracked by git |
 | 401 on every call | key mismatch | compare `NDR_API_KEY` in Render with the dashboard's stored key |
-| 503 on `/api/ingest/zeek` | `NDR_API_KEY` unset | set it; the endpoint is intentionally closed without a key |
+| 503 on `/api/v1/zeek/ingest/*` | `NDR_API_KEY` unset | set it; ingestion is intentionally closed without a key |
 | Events vanish after a deploy | no disk (free plan) | see §4 |
 | WebSocket fails behind a proxy | client used `ws://` on an HTTPS page | the dashboard already upgrades to `wss://` |

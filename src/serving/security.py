@@ -21,11 +21,17 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import time
+from collections import deque
+from datetime import datetime, timezone
+from typing import Any
 
-from fastapi import HTTPException, Request
+from fastapi import Header, HTTPException, Request
 
 from src.serving.config import Settings
+
+log = logging.getLogger(__name__)
 
 AUTH_NOT_CONFIGURED = "auth_not_configured"
 INVALID_API_KEY = "invalid_api_key"
@@ -33,6 +39,31 @@ INVALID_SESSION = "invalid_session"
 
 SESSION_COOKIE = "ndr_session"
 DEFAULT_SESSION_TTL_S = 8 * 3600
+
+# Recent authentication failures, newest last. Bounded and in-process: it exists
+# to explain a broken sensor in the UI and the hosting log, not as an audit trail.
+_AUTH_FAILURES: deque[dict[str, Any]] = deque(maxlen=25)
+
+
+def record_auth_failure(*, outcome: str, path: str | None, client: str | None, detail: str) -> None:
+    """Log and remember an authentication failure (never the presented secret)."""
+
+    _AUTH_FAILURES.append(
+        {
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "outcome": outcome,
+            "path": path,
+            "client": client,
+            "detail": detail,
+        }
+    )
+    log.warning(
+        "auth rejected: outcome=%s path=%s client=%s reason=%s", outcome, path, client, detail
+    )
+
+
+def recent_auth_failures(limit: int = 10) -> list[dict[str, Any]]:
+    return list(_AUTH_FAILURES)[-max(1, limit):]
 
 
 def _expected(settings: Settings) -> str:
@@ -106,6 +137,13 @@ def require_key(settings: Settings, provided: str | None) -> None:
     if not expected:
         raise _not_configured()
     if not hmac.compare_digest((provided or "").strip(), expected):
+        # The presented value is never logged: only that a mismatch happened.
+        log.warning(
+            "X-API-Key rejected (%s): key configured=%s length=%d",
+            "missing" if not (provided or "").strip() else "mismatch",
+            bool(expected),
+            len((provided or "").strip()),
+        )
         raise HTTPException(
             status_code=401,
             detail={
@@ -113,6 +151,32 @@ def require_key(settings: Settings, provided: str | None) -> None:
                 "message": "The X-API-Key header is missing or does not match the configured key.",
             },
         )
+
+
+def require_key_dependency(
+    request: Request, x_api_key: str | None = Header(default=None, alias="X-API-Key")
+) -> str:
+    """FastAPI dependency form of :func:`require_key`.
+
+    Declared as a dependency so the key is checked *before* the request body is
+    validated: an unauthenticated caller learns nothing about the payload schema,
+    and a sensor with a wrong key gets "401 invalid_api_key" instead of a
+    confusing "422 field required".
+    """
+
+    settings: Settings = request.app.state.settings
+    try:
+        require_key(settings, x_api_key)
+    except HTTPException as exc:
+        detail = exc.detail.get("code") if isinstance(exc.detail, dict) else str(exc.detail)
+        record_auth_failure(
+            outcome=str(detail),
+            path=request.url.path,
+            client=request.client.host if request.client else None,
+            detail=("the service has no API key configured" if exc.status_code == 503 else "X-API-Key missing or incorrect"),
+        )
+        raise
+    return "api_key"
 
 
 def require_access(

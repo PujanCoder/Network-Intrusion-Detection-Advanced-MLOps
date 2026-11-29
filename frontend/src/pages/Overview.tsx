@@ -83,10 +83,14 @@ export function OverviewPage() {
               foot="attacks / scored records"
             />
             <StatCard
-              label="Sensors online"
-              value={`${data.sensors.online}/${data.sensors.total}`}
-              accent={data.sensors.online > 0 ? "green" : "amber"}
-              foot={`silent threshold ${data.sensors.stale_after_s}s`}
+              label="Sensors connected"
+              value={`${data.sensors.connected}/${data.sensors.total}`}
+              accent={data.sensors.connected > 0 ? "green" : "amber"}
+              foot={
+                data.sensors.total === 0
+                  ? "no sensor registered — see Network sensors"
+                  : `${data.sensors.online} delivering · ${data.sensors.degraded} heartbeat only`
+              }
             />
             <StatCard label="Dead letters" value={formatNumber(data.totals.dead_letters)} accent="amber" foot="unparsable records" />
           </div>

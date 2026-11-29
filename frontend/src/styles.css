@@ -596,6 +596,11 @@ table.data tbody tr.row-suspicious {
   background: rgba(8, 14, 26, 0.5);
 }
 
+.empty.compact {
+  padding: 14px 16px;
+  align-items: flex-start;
+}
+
 .empty strong {
   color: var(--text);
   font-weight: 600;

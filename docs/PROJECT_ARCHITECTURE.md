@@ -134,6 +134,53 @@ the authenticated alert stream at `/ws/alerts`, the CICIDS endpoint
 exists as the local/dev variant built on `src.realtime`; it is not deployed and the
 dashboard no longer calls it. Details: `docs/DEPLOY_SERVING.md`.
 
+### 3.3 Remote sensor path (how a hosted deployment receives events)
+
+A hosted deployment cannot see your network, so the sensor runs where Zeek runs and
+pushes records over HTTPS. Both halves are tested (`tests/test_ingest_pipeline.py`).
+
+```
+ Zeek (sensor host, LogAscii::use_json = T)
+   conn.log ── append-only ──► scripts/zeek_forward.py
+                                 │  byte offset + inode per file (rotation/truncation aware)
+                                 │  heartbeat every 30 s
+                                 ▼
+        POST /api/v1/zeek/sensors/heartbeat     ─► sensor_registry (last_heartbeat_at)
+        POST /api/v1/zeek/ingest/records        ─► normalise_record → zeek_events
+                                                       │  (dedupe on event_id/uid)
+                                                       ▼
+                                             predict_zeek_event → zeek_detections
+                                                       │
+                                                       ▼
+                                        broadcast_detection → /ws/alerts → dashboard
+```
+
+Two independent clocks decide sensor health, and the API never guesses:
+
+| State | Meaning | Evidence |
+|---|---|---|
+| `online` | events are landing | `last_ingested_at` within `NDR_SENSOR_STALE_AFTER_S` (default 300 s) |
+| `degraded` | agent alive, no traffic | heartbeat within the threshold, no recent event |
+| `offline` | agent silent | neither timestamp recent |
+| `registered: false` | never contacted us | no heartbeat row and no event row |
+
+Ingestion properties that make this safe to operate:
+
+* **Auth before validation** — `require_key_dependency` runs as a router dependency, so
+  a bad key returns `401 invalid_api_key` regardless of the payload shape, and every
+  rejection is logged (`auth rejected: ...`) and surfaced on the Network sensors page.
+* **Per-record isolation** — one malformed record is rejected (and written to
+  `zeek_dead_letters` with its reason) instead of failing the batch.
+* **Idempotence** — re-sending a batch inserts nothing new (`duplicate` count), so an
+  agent restart cannot double-count.
+* **Dry run** — `dry_run: true` normalises and scores without storing, which is what
+  `zeek_forward.py --self-test` uses to prove a deployment before any traffic exists.
+* **Threshold gate at inference** — `predict_zeek_event` applies the bundle's tuned
+  operating threshold (`malicious_score = 1 - P(BENIGN) >= threshold`, the same rule as
+  `src.realtime.training.apply_threshold`). Below it the record is BENIGN with the raw
+  argmax preserved in `raw_label`; without this gate every low-confidence argmax was
+  reported as an attack.
+
 ### 3.1 Threading model
 
 `IngestionService` owns a daemon thread that polls the log directory every
@@ -444,7 +491,11 @@ dashboard session (section 7.2).
 | GET | `/api/v1/system/status` | composed health + database + WebSocket + build + endpoints |
 | GET/POST/DELETE | `/api/v1/session` | session state, login (sets cookie), logout |
 | WS | `/ws/alerts` | `hello` with the overview, then one `event` per stored detection |
-| POST | `/api/v1/zeek/ingest/records`, `/api/v1/zeek/ingest/events` | sensor push (normalise → dedupe → score → broadcast) |
+| POST | `/api/v1/zeek/sensors/heartbeat` | sensor liveness only (registers the agent, stores no events) |
+| POST | `/api/v1/zeek/ingest/records`, `/api/v1/zeek/ingest/events` | sensor push (normalise → dedupe → score → broadcast); `dry_run` validates + scores without storing |
+| GET | `/api/v1/zeek/ingest/status` | ingestion diagnostics: counts, registry, sensors, recent batches, auth failures, model, actionable hints |
+| GET | `/api/v1/zeek/status`, `/api/v1/zeek/sensors` | store counts and sensor registry |
+| POST | `/api/v1/zeek/ingest/dir` | one-shot directory ingest (local deployments; restricted to configured roots) |
 | POST | `/api/v1/ingest/cic` | CICIDS flow scoring (header auth only) |
 
 ### 7.1 Detection record
@@ -461,7 +512,10 @@ Every row the dashboard renders, from either model, has one shape:
  "explanation": "zeek-conn-v1 scored this conn record as Other; confidence 0.850"}
 ```
 
-`severity` is the only derived field: a documented band over confidence
+Two fields were added for honest reporting: `replay` (the record carries Zeek's
+`_replay` marker, i.e. it came from a replayed capture, not a live interface) and
+`threshold_gated` (the argmax was suppressed by the operating threshold; the raw label
+stays available in the model explanation). `severity` is the only derived field: a documented band over confidence
 (`CRITICAL ≥ 0.90`, `HIGH ≥ 0.75`, `MEDIUM ≥ 0.50`, else `LOW`; scored non-attacks are
 `INFO`; unscored records stay `UNKNOWN`). `severity_source` travels with every record so
 nobody mistakes the rule for model output.
@@ -658,9 +712,12 @@ the prototype numbers are still quoted in older notes.
 
 ## 12. Current limitations
 
-1. **No live sensor in this environment.** Zeek was not installed in the container, so the
-   pipeline was validated with replayed held-out flows, not a real interface. The code path is
-   identical (`conn.log` in, events out), but "captured live traffic" is not claimed.
+1. **No live interface in this development container.** Zeek and tcpdump are not installed here,
+   so ingestion is validated with Zeek-generated `conn.log` records replayed through the real
+   agent, HTTP API, model and dashboard, plus a growing-file test of the tailer. Capturing on a
+   real interface is a one-command step on the sensor host
+   (`python scripts/zeek_forward.py --log-dir /opt/zeek/logs/current --follow`); live-interface
+   behaviour on *your* network is not claimed until you run it there.
 2. **Model transfer is weak.** `KDDTest+` recall is 49% and UNSW-NB15 FPR is 18.7% in-dataset;
    the zero-day probe scores 0% recall. The classifier is decision support, not a detector you
    can leave unattended.
@@ -670,8 +727,9 @@ the prototype numbers are still quoted in older notes.
    mostly DoS), so dashboard ratios from a replay run do not represent a real network.
 5. **Single-node storage.** SQLite with WAL is fine for one sensor and tens of events/second;
    it is not a clustered store.
-6. **No authentication.** The API and dashboard are unauthenticated. Do not expose them
-   outside a trusted network without putting an authenticating proxy in front.
+6. **Authentication is a single shared key.** `NDR_API_KEY` protects every data route; the
+   browser exchanges it for an HttpOnly session cookie, but there are no per-user accounts,
+   roles or audit trail yet (OIDC is on the roadmap).
 7. **Detector thresholds are heuristics.** Rules are tuned on synthetic and public traffic;
    they need per-site tuning and will produce false positives on unusual but benign behaviour.
 8. **No packet payload analysis.** Detection is metadata-only (no DPI, no TLS fingerprinting,

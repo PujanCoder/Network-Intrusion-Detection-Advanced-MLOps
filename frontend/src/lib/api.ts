@@ -65,6 +65,8 @@ export interface Detection {
   is_attack: boolean;
   confidence: number | null;
   status: string;
+  /** True when the record carries Zeek's `_replay` marker (historical capture, not live). */
+  replay: boolean;
   severity: Severity;
   severity_source: string;
   model: DetectionModel;
@@ -142,10 +144,26 @@ export interface BucketCount {
   count: number;
 }
 
+export type SensorStatus = "online" | "degraded" | "offline" | "unknown";
+
 export interface SensorRow {
   sensor_id: string;
-  status: "online" | "offline" | "unknown";
+  /** "online" = events landing, "degraded" = agent heartbeating without events. */
+  status: SensorStatus;
   status_reason: string;
+  connected: boolean;
+  registered: boolean;
+  hostname: string | null;
+  agent_version: string | null;
+  agent_state: string | null;
+  log_paths: string[];
+  last_seen_ip: string | null;
+  heartbeats: number;
+  last_heartbeat_at: string | null;
+  heartbeat_age_s: number | null;
+  events_sent: number;
+  rejected_sent: number;
+  last_error_at: string | null;
   seconds_since_ingest: number | null;
   last_seen_ts: string | null;
   last_ingested_at: string | null;
@@ -158,6 +176,46 @@ export interface SensorRow {
   duplicates: number;
   dead_letters: number;
   is_local_ingestion?: boolean;
+}
+
+export interface SensorSummaryCounts {
+  total: number;
+  registered: number;
+  online: number;
+  degraded: number;
+  offline: number;
+  unknown: number;
+  connected: number;
+}
+
+export interface IngestBatch {
+  id: number;
+  sensor_id: string;
+  created_at: string;
+  received: number;
+  inserted: number;
+  duplicate: number;
+  scored: number;
+  unclassified: number;
+  rejected: number;
+  dry_run: boolean;
+  duration_ms: number;
+  error_sample: { index: number; kind: string; error: string }[] | null;
+}
+
+export interface AuthFailure {
+  at: string;
+  outcome: string;
+  path: string | null;
+  client: string | null;
+  detail: string;
+}
+
+export interface IngestDiagnostics {
+  registered: { sensors: number; heartbeats: number; events_sent: number; rejected: number };
+  batches: IngestBatch[];
+  auth_failures: AuthFailure[];
+  model: { key: string; loaded: boolean; error: string | null; threshold: number | null; experimental: boolean };
 }
 
 export interface Overview {
@@ -187,14 +245,7 @@ export interface Overview {
     no_new_events: boolean;
     message: string;
   };
-  sensors: {
-    total: number;
-    online: number;
-    offline: number;
-    unknown: number;
-    stale_after_s: number;
-    items: SensorRow[];
-  };
+  sensors: SensorSummaryCounts & { stale_after_s: number; items: SensorRow[] };
   models: Record<Source, ModelInfo>;
   severity_policy: SeverityPolicy;
   series: SeriesPoint[];
@@ -226,9 +277,10 @@ export interface LiveFeed {
 export interface SensorPayload {
   generated_at: string;
   stale_after_s: number;
-  summary: { total: number; online: number; offline: number; unknown: number; events: number; dead_letters: number };
+  summary: SensorSummaryCounts & { events: number; dead_letters: number };
   sensors: SensorRow[];
   ingestion: Record<string, unknown>;
+  diagnostics: IngestDiagnostics;
   expected: {
     sensor_id: string;
     mode: string;
