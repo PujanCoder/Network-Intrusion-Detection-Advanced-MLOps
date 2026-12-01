@@ -60,6 +60,7 @@ self-consistent. The Streamlit app reuses this module instead of duplicating any
 | 6 | `Predictor.predict()` scores one row at a time; batch upload would loop in Python | `predictor.py` | Added `Predictor.predict_frame()` (single transform for the whole frame) used by both the API and the app |
 | 7 | Imports must work from the repository root; `src` is not a package installed in `site-packages` | `src/__init__.py`, CI sets `PYTHONPATH` | The app resolves the repo root from `__file__` and inserts it on `sys.path`, and Streamlit Cloud runs from the repo root anyway |
 | 8 | Windows assumptions | None found — the code is `pathlib`-based and Linux-only CI (`ubuntu-latest`) | Nothing to change; kept `pathlib` everywhere in the new code |
+| 9 | The dependency sets were mutually unsatisfiable: `evidently==0.7.23` requires `plotly<6`, and the app needed a current Plotly | `pip install -r requirements.txt` → `ResolutionImpossible` once both were in one environment | Pinned `plotly==5.24.1` (5.x still supports every chart used); verified with a clean venv install of `requirements-pipeline.txt` |
 
 ## 4. Runtime errors to expect (and how they are handled)
 
@@ -92,13 +93,14 @@ self-consistent. The Streamlit app reuses this module instead of duplicating any
    `drift_service`), views (7 sections), shared UI components, dark SOC theme.
 2. `Predictor.predict_frame()` in `src/serving/predictor.py` — vectorised scoring, no behaviour
    change for `predict()`.
-3. `requirements.txt` (app) + `requirements-pipeline.txt` (full stack), `.streamlit/config.toml`,
-   `runtime.txt`, `.gitignore` additions.
+3. `requirements.txt` (app) + `requirements-pipeline.txt` (full stack), `.streamlit/config.toml`
+   (committed; `secrets.toml` was already gitignored), `runtime.txt`.
 4. `tests/test_streamlit_app.py` — imports, artefact availability, feature ordering, single and
    batch predictions on real labelled rows, invalid uploads, metrics, drift parsing, and a real
    `streamlit.testing` startup test.
-5. `.github/workflows/ci.yml` — new `streamlit-app` job (install app deps only, run the app
-   tests, boot the app); existing jobs switched to `requirements-pipeline.txt`.
+5. `.github/workflows/ci.yml` — new `streamlit` job (install app deps only, `pip check`, run the
+   43 app tests, boot the app and poll `/_stcore/health`); existing jobs switched to
+   `requirements-pipeline.txt`. `deploy/Dockerfile.serving` follows the same rename.
 6. `DEPLOYMENT.md`, README rewrite, `docs/` cross-links.
 
 ## 7. Preserved, untouched
@@ -107,3 +109,14 @@ self-consistent. The Streamlit app reuses this module instead of duplicating any
 `src/realtime/**`, `src/serving/**` (except the additive `predict_frame`), `src/ingestion/**`,
 `frontend/**`, `render.yaml`, `deploy/Dockerfile.serving` (only the requirements filename),
 `notebooks/**`, `models/**`, `reports/**`.
+
+## 8. Outcome
+
+| Item | Before | After |
+| --- | --- | --- |
+| Runnable public surface | none without Docker + API key + sensor | `streamlit run app/streamlit_app.py` |
+| App dependency set | n/a | `requirements.txt` installs in a clean venv; 43 app tests pass with it |
+| App tests | 0 | 43 |
+| Total tests | 224 | 267 passed, 1 skipped |
+| CI jobs | 3 | 4 (the new one boots the app) |
+| Deployment docs | Render only | `DEPLOYMENT.md` for the free public demo, Render docs unchanged |
