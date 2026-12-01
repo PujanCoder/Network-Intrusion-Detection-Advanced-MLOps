@@ -1,302 +1,395 @@
-# Advanced Real-Time Network Detection and Response (NDR) Platform
+# Network Intrusion Detection & Advanced MLOps Platform
 
-A Zeek-driven network detection platform with a multi-dataset flow classifier, rule-based
-detectors, a FastAPI backend and a live security dashboard — built on top of the original
-CICIDS2017 intrusion-detection ML pipeline, which is still in the repository and still runs.
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Streamlit%20Community%20Cloud-FF4B4B?logo=streamlit&logoColor=white)](#live-demo)
+[![CI](https://github.com/PujanCoder/Network-Intrusion-Detection-Advanced-MLOps/actions/workflows/ci.yml/badge.svg)](https://github.com/PujanCoder/Network-Intrusion-Detection-Advanced-MLOps/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/python-3.13-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![License](https://img.shields.io/badge/license-MIT-22d3ee)](LICENSE)
 
-> **Read this before trusting a number.** The live classifier is trained on public datasets
-> (CICIDS2017, UNSW-NB15, NSL-KDD). Its in-distribution scores are strong, its cross-dataset
-> transfer is weak (0% recall on an unseen dataset in the zero-day probe), and the API has no
-> authentication. It is a decision-support tool, not an unattended production sensor.
+A machine-learning platform for network intrusion detection, built on CICIDS2017 and delivered
+two ways from one repository:
+
+* a **public Streamlit console** — a SOC-style dashboard that scores single flows and CSV batches
+  with the committed model and shows the real evaluation, comparison and drift artefacts;
+* the **real-time NDR service** — Zeek ingestion, rule detectors, a FastAPI + WebSocket API and a
+  React console, deployed on Render.
+
+Both load the same trained artefacts and reuse the same preprocessing code. Nothing in the UI is
+simulated: a missing artefact produces an explanation, not a fake prediction.
+
+> **Scope, stated plainly.** This is a machine-learning *demonstration* on a public research
+> dataset. It classifies flow features; it does not inspect payloads, and it is not a replacement
+> for a production intrusion prevention system. The CICIDS2017 Friday DDoS capture is close to
+> separable, so scores above 0.999 describe that capture, not the internet. See
+> [Limitations](#limitations).
 
 ---
 
-## What works today
+## Table of contents
 
-| Capability | State |
+- [Live demo](#live-demo)
+- [Screenshots](#screenshots)
+- [Features](#features)
+- [Architecture](#architecture)
+- [Dataset](#dataset)
+- [Models and measured performance](#models-and-measured-performance)
+- [MLOps workflow](#mlops-workflow)
+- [Quick start](#quick-start)
+- [Testing](#testing)
+- [Deployment](#deployment)
+- [Repository layout](#repository-layout)
+- [Real-time NDR service](#real-time-ndr-service)
+- [Configuration](#configuration)
+- [Limitations](#limitations)
+
+---
+
+## Live demo
+
+> **Placeholder — not yet published.** Deploying takes about five minutes and needs no paid
+> service: see [`DEPLOYMENT.md`](DEPLOYMENT.md). Once Streamlit Community Cloud has built the app,
+> replace this paragraph with the public URL:
+>
+> `https://<your-app-name>.streamlit.app`
+
+What the hosted app needs: this repository, `requirements.txt` (already the slim app set) and the
+committed artefacts in `models/`. No MLflow server, DagsHub token, MongoDB instance, AWS
+credential or external AI API is contacted at runtime.
+
+---
+
+## Screenshots
+
+| Page | Preview |
 |---|---|
-| Zeek `conn.log` ingestion (TSV and JSON) | Implemented, tested |
-| Incremental tailing with rotation / truncation / partial-line handling | Implemented, tested |
-| SQLite persistence with duplicate protection | Implemented, tested |
-| 23-feature extractor shared by training and inference | Implemented, tested |
-| Multi-dataset model training + evaluation + model card | Executed (`models/zeek`, `reports/zeek_model`) |
-| 10 rule-based behavioural detectors | Implemented, tested |
-| FastAPI REST + WebSocket API | Implemented, tested, executed |
-| React SOC console, 8 pages, cookie-authenticated live updates | Built, executed in a browser |
-| Authenticated remote ingestion (`POST /api/v1/zeek/ingest/records`) + sensor heartbeat | Implemented, tested, executed end-to-end |
-| Hosted deployment — platform service (Render, Docker, `$PORT`, persistent disk) | Configured (`render.yaml`), see [`docs/DEPLOY_RENDER.md`](docs/DEPLOY_RENDER.md) |
-| Hosted deployment — one service for dashboard + API (`src.serving`, `/api/v1`, `/ws/alerts`) | Verified in a container and on Render, see [`docs/DEPLOY_SERVING.md`](docs/DEPLOY_SERVING.md) |
-| 224 automated tests | Passing |
-| Batch CICIDS2017 pipeline (MLflow/DagsHub/DVC) | Preserved |
-| Live Zeek capture on a real interface | **Not verified here** (no Zeek in this container) |
+| Overview — dataset, class balance, model in service | _add `docs/img/overview.png`_ |
+| Model performance — test metrics, confusion matrix | _add `docs/img/performance.png`_ |
+| Single flow — scoring with the committed bundle | _add `docs/img/single-flow.png`_ |
+| Batch CSV — validation report and CSV export | _add `docs/img/batch.png`_ |
+| Data drift — Evidently verdict and per-feature scores | _add `docs/img/drift.png`_ |
+| MLOps pipeline — stage-by-stage artefact checks | _add `docs/img/mlops.png`_ |
 
-Full detail: [`docs/PROJECT_ARCHITECTURE.md`](docs/PROJECT_ARCHITECTURE.md).
+The placeholders are deliberate: publishing screenshots of a UI that has not been deployed would
+misrepresent what a visitor will see. Capture them after the first deployment.
+
+---
+
+## Features
+
+**Overview** — dataset totals (8 captures, 2,830,743 rows, 79 columns), the benign/attack split of
+the training capture, the selected model, its artefact version hash, plus status pills for the
+model, the dataset profile and the drift report.
+
+**Single traffic prediction** — all 78 CICIDS2017 features grouped into six sections, with real
+labelled sample flows one click away. Blank fields are scored as `0.0` (the documented serving
+substitution) and the page states how many were blank.
+
+**Batch traffic detection** — CSV upload with hard validation: the full 78-feature schema is
+required, non-numeric rows are rejected and listed, `±inf` cells are reported, and results are
+downloadable as CSV. Uploads are capped at 20 MB / 50,000 rows.
+
+**Model performance** — accuracy, precision, recall, F1 and ROC AUC on the held-out test split,
+the confusion matrix, the per-class report and the MLflow provenance of the artefact.
+
+**Model comparison** — Logistic Regression, Decision Tree and Random Forest side by side, read
+from `reports/training_results.json`.
+
+**Data drift monitoring** — the Evidently verdict (dataset drift, drifted-column count, share),
+per-feature scores, the statistical test used, and the full 7.7 MB HTML report as a download.
+
+**MLOps pipeline** — every stage checked against the artefact it should have produced (DVC lock,
+outlier report, preprocessor bundle, drift report, evaluation JSON, model files) with sizes,
+timestamps and hashes; a stage is only marked verified when the file is present.
+
+---
+
+## Architecture
+
+```text
+                         CICIDS2017 (8 captures, DVC-tracked)
+                                      │
+                     dvc repro ───────┴────────────────────────────────────┐
+                                      │                                    │
+        ┌─────────────────────────────┴────────────────┐                   │
+        │  src/pipelines/pipeline.py (9 stages)        │                   │
+        │  clean → split → IQR clip → Evidently         │                   │
+        │  → ColumnTransformer (78→68) → train → eval   │                   │
+        └───────────────┬──────────────────────────────┘                   │
+                        │                                                  │
+        models/best_model.joblib + models/preprocessor.joblib ◄────────────┘
+        reports/{training_results,evaluation_results,model_comparison,
+                 dataset_profile,data_drift_report}
+                        │
+        ┌───────────────┴─────────────────┐
+        │                                 │
+  src/serving/predictor.py ◄──── shared inference contract (78 → 68 → predict_proba)
+        │                                 │
+  app/streamlit_app.py            src/serving/app.py (FastAPI)
+  Streamlit console               React SOC console + /api/v1 + /ws/alerts
+  (public demo)                            ▲
+                                           │ HTTPS push
+                                  scripts/zeek_forward.py ──► Zeek sensor
+```
+
+The Streamlit console imports `src.serving.predictor` directly — the same module the production
+API uses — so there is exactly one implementation of the feature ordering, the `±inf` handling,
+the transformer call and the 68-column selection.
+
+Full system documentation, including the Zeek path, the database schema and the API surface:
+[`docs/PROJECT_ARCHITECTURE.md`](docs/PROJECT_ARCHITECTURE.md).
+
+---
+
+## Dataset
+
+[CICIDS2017](https://www.unb.ca/cic/datasets/ids-2017.html) — 8 labelled capture files, profiled by
+`src/data/profile_dataset.py` into `reports/dataset_profile.json`:
+
+| Capture | Rows |
+|---|---|
+| Monday-WorkingHours | 529,918 |
+| Tuesday-WorkingHours | 445,909 |
+| Wednesday-workingHours | 692,703 |
+| Thursday-WorkingHours-Morning-WebAttacks | 170,366 |
+| Thursday-WorkingHours-Afternoon-Infilteration | 288,602 |
+| Friday-WorkingHours-Morning | 191,033 |
+| Friday-WorkingHours-Afternoon-DDos | 225,745 |
+| Friday-WorkingHours-Afternoon-PortScan | 286,467 |
+| **Total** | **2,830,743** |
+
+The models in `models/` are trained and evaluated on the **Friday-WorkingHours-Afternoon-DDos**
+capture: 225,745 flows, 79 columns, 43.29 % BENIGN and 56.71 % DDoS — a binary problem.
+
+The raw CSVs are DVC-tracked (`data/raw/MachineLearningCSV.dvc`) and fetched from the DagsHub
+remote. Only the derived artefacts the app needs are committed.
+
+---
+
+## Models and measured performance
+
+### Selected model — Random Forest
+
+| | |
+|---|---|
+| Artefact | `models/best_model.joblib` (committed) |
+| Preprocessing | `models/preprocessor.joblib` — `ColumnTransformer`: PowerTransformer (39) + StandardScaler (21) + passthrough (18) |
+| Input → model features | 78 → 68 (`model.feature_names_in_` matches the recorded subset) |
+| Classes | `BENIGN`, `DDoS` |
+| Artefact version | SHA-256 prefix of both files (`sha256:dcde0a8b1ddd` at the time of writing) |
+
+Held-out test split (`reports/model_evaluation/evaluation_results.json`):
+
+| Metric | Value |
+|---|---|
+| Accuracy | 0.999866 |
+| Precision (DDoS) | 0.999961 |
+| Recall (DDoS) | 0.999805 |
+| F1 (DDoS) | 0.999883 |
+| ROC AUC | 0.999980 |
+| Confusion matrix | `[[19018, 1], [5, 25599]]` — 1 false positive, 5 false negatives out of 44,623 |
+
+### Candidates (validation split, `reports/training_results.json`)
+
+| Algorithm | Accuracy | Precision (DDoS) | Recall (DDoS) | F1 (DDoS) |
+|---|---|---|---|---|
+| Random Forest | 0.999972 | 1.000000 | 0.999951 | 0.999976 |
+| Decision Tree | 0.999860 | 0.999951 | 0.999805 | 0.999878 |
+| Logistic Regression | 0.999356 | 0.999756 | 0.999121 | 0.999438 |
+
+Selection used validation F1; the test metrics above are reported after selection.
+
+### Real-time Zeek model (separate artefact)
+
+`models/zeek/zeek_model.joblib` is a 23-feature HistGradientBoosting model used by the live NDR
+service, trained on CICIDS2017 + UNSW-NB15 + NSL-KDD. It is **experimental**: F1 0.973
+in-distribution, 0.939 on the official UNSW-NB15 test set, 0.647 on NSL-KDD, and 0.00 recall on an
+unseen-dataset zero-day probe. It is reported separately in the UI and never mixed with the
+CICIDS batch metrics. Details: [`reports/zeek_model/model_card.md`](reports/zeek_model/model_card.md).
+
+---
+
+## MLOps workflow
+
+```text
+params.yaml ─┐
+             ├─► dvc repro ─► stages ─► artefacts ─► metrics (JSON/CSV) ─► DVC metrics
+dvc.yaml   ──┘                              │
+                                            ├─► MLflow (local sqlite:///mlflow.db, or DagsHub)
+                                            └─► git commit (models, reports)
+
+GitHub Actions: pytest (267 tests) · compile · ruff · docker build · Streamlit app job
+```
+
+* **DVC** (`dvc.yaml`, `dvc.lock`) owns the batch pipeline: `ml_pipeline` and
+  `validate_preprocessor`. Data and code hashes are recorded, so `dvc repro` is reproducible.
+* **MLflow** tracks runs and registers candidate models; it falls back to a local SQLite store, so
+  training works offline and on CI without credentials.
+* **DagsHub** is the DVC remote (`dvc pull` / `dvc push` only — never needed to run the app).
+* **GitHub Actions** runs the full suite, the app suite, and boots the Streamlit app the way
+  Streamlit Cloud does.
 
 ---
 
 ## Quick start
 
 ```bash
-python -m pip install -r requirements.txt
+git clone https://github.com/PujanCoder/Network-Intrusion-Detection-Advanced-MLOps.git
+cd Network-Intrusion-Detection-Advanced-MLOps
 
-cd frontend && npm ci && npm run build && cd ..
+python -m pip install -r requirements.txt      # app runtime only
+streamlit run app/streamlit_app.py             # http://localhost:8501
+```
 
+That is the whole setup for the demo console: the model artefacts are committed, so no DVC pull,
+MLflow server, database or API key is required.
+
+For the pipeline, the API and the full test suite:
+
+```bash
+python -m pip install -r requirements-pipeline.txt   # adds MLflow, DVC, Evidently, FastAPI…
+PYTHONPATH=$PWD python -m pytest tests/ -q
+```
+
+Re-train (needs the dataset from the DagsHub remote):
+
+```bash
+python -m dvc pull
+python -m dvc repro
+```
+
+Run the real-time service instead of the console:
+
+```bash
 NDR_API_KEY=dev-key PYTHONPATH=$PWD python -m uvicorn src.serving.app:app --host 0.0.0.0 --port 8000
-```
-
-Open <http://localhost:8000> and sign in with `dev-key`. That one process serves the React
-console (`frontend/dist`), the dashboard API under `/api/v1`, the alert stream at
-`/ws/alerts` and both ingestion paths. `src.api.app` remains available as the dev variant
-(`/api`, its own database) if you want the rule-based detector engine instead.
-
-Or run both containers (Zeek sensor + API/dashboard) with Compose:
-
-```bash
-docker compose -f deploy/docker-compose.yml up --build
-```
-
-The sensor container needs `NET_RAW`/`NET_ADMIN` and a real interface (`IFACE=eth0`).
-
-Frontend development with hot reload:
-
-```bash
-cd frontend && npm install && npm run dev     # http://localhost:5173
-```
-
-### Feed it traffic
-
-Real Zeek sensor (needs Zeek and an interface):
-
-```bash
-sudo ./scripts/zeek_live.sh -i eth0
-```
-
-Replay without a sensor:
-
-```bash
-NDR_SENSOR_MODE=replay PYTHONPATH=$PWD python scripts/replay_zeek_holdout.py --rate 2 --loop
-```
-
-Replayed records are tagged `"_replay": true`. The API reports `sensor.mode = "replay"` and the
-dashboard shows a **Replay data detected** banner — a replay can never be mistaken for live
-capture. With no traffic arriving the dashboard says **"No new network events received."**
-instead of inventing activity.
-
-### Tests
-
-```bash
-PYTHONPATH=$PWD python -m pytest tests/ -q      # 85 passed
-cd frontend && npx tsc --noEmit && npm run build
+# open http://localhost:8000 and sign in with dev-key
 ```
 
 ---
 
-## Architecture at a glance
+## Testing
 
-```
-Zeek conn.log ──► reader.py ──► zeek_parser.py ──► features.py ──┬──► model.py (HGB classifier)
-                                                                 └──► detectors.py (10 rules)
-                                        │
-                                        ▼
-                                   store.py (SQLite: events, predictions, alerts,
-                                             ingestion_state, dead_letters, service_state)
-                                        │
-                                        ▼
-                        broadcast.py (WebSocket fan-out) ──► FastAPI ──► React dashboard
-```
-
-- **Ingestion** — one daemon thread polls the log directory every 0.5 s, reads only new bytes,
-  and persists offsets so a restart resumes exactly where it stopped.
-- **Detection** — the model scores `conn` flows; rule detectors run independently and add
-  severity, category and evidence. Alerts are de-duplicated per event and rule.
-- **Serving** — REST for history and aggregates, WebSocket for live events and per-second
-  metrics. Every number shown comes from SQLite.
-- **Honesty** — measured inference latency, measured event→database delay, explicit
-  `no_new_events` flag, and a replay banner.
-
----
-
-## Model
-
-| | |
-|---|---|
-| Artefact | `models/zeek/zeek_model.joblib` (+ metadata JSON) |
-| Version | `2026.11.27-37f7a80` |
-| Algorithm | HistGradientBoosting, operating threshold 0.95 (5% FPR budget) |
-| Training data | CICIDS2017 225,745 · UNSW-NB15 82,332 · NSL-KDD 125,973 |
-| Split | train 208,755 / validation 44,733 / test 44,734, stratified by (dataset, label) |
-| Test (all) | precision 0.963 · recall 0.983 · F1 0.973 · FPR 0.0356 |
-| UNSW-NB15 official test | precision 0.941 · recall 0.937 · F1 0.939 · FPR 0.125 |
-| NSL-KDD official test | precision 0.943 · recall 0.492 · F1 0.647 · FPR 0.039 |
-| Zero-day probe (trained without NSL-KDD) | recall 0.00 at 0.00 FPR — does not transfer |
-| Inference latency | p50 2.23 ms, p95 2.92 ms, 432 flows/s (2,000 flows, measured) |
-
-Retrain:
-
-```bash
-PYTHONPATH=$PWD python -m src.realtime.training --output-dir models/zeek
-```
-
-Outputs: model + metadata, `reports/zeek_model/evaluation.json`, threshold sweep, sampled
-false positives/negatives, and `model_card.md`.
-
-The original batch model (`models/best_model.joblib`, Logistic Regression / Decision Tree /
-Random Forest on CICIDS2017) is untouched and is reported separately by `GET /api/model` under
-`batch_model`.
-
----
-
-## Batch pipeline (DVC + MLflow)
-
-The CICIDS2017 pipeline is still orchestrated by DVC and tracked in MLflow:
-
-```bash
-python -m dvc repro            # clean -> preprocess -> train -> evaluate -> validate
-python -m dvc status
-```
-
-Stages (`dvc.yaml`): `ml_pipeline` (the whole batch run) and `validate_preprocessor`
-(read-only check that the saved preprocessor and batch model agree). The two stages never
-write the same artefact, so `models/preprocessor.joblib` has a single owner.
-
-Artefacts (`data/processed/`, `models/best_model.joblib`, `models/preprocessor.joblib`) are
-DVC-tracked and gitignored. The remote is the DagsHub DVC endpoint:
-
-```bash
-# one-time, per machine; credentials go to .dvc/config.local (never committed)
-python -m dvc remote modify origin --local auth basic
-python -m dvc remote modify origin --local user <dagshub-user>
-python -m dvc remote modify origin --local password <dagshub-token>
-
-python -m dvc pull      # fetch artefacts on a fresh clone / CI runner
-python -m dvc push      # publish artefacts you just reproduced
-```
-
-MLflow tracking uses `DAGSHUB_USER_TOKEN` when it is set and otherwise falls back to a local
-`sqlite:///mlflow.db` store, so the pipeline runs offline and on CI without credentials.
-
-The `tests/test_feature_contract.py` contract test needs the two model artefacts. It is
-skipped when they are absent; set `NDR_REQUIRE_ARTIFACTS=1` to make a missing artefact a hard
-failure (CI sets it after a successful `dvc pull`).
-
----
-
-## API
-
-| Method | Path | Purpose |
+| Suite | Command | Result |
 |---|---|---|
-| GET | `/api/health` | liveness, uptime, DB integrity, ingestion flags |
-| GET | `/api/overview` | KPI counters, rolling rates, model and sensor summary |
-| GET | `/api/events` | filters: `search`, `proto`, `prediction`, `severity`, `start`, `end`, `malicious_only` |
-| GET | `/api/events/export.csv` | same filters, streamed CSV |
-| GET | `/api/events/{id}` | full record, prediction, alerts, original Zeek JSON |
-| GET | `/api/attacks` | ML attacks + HIGH/CRITICAL rule alerts |
-| GET | `/api/analytics` | time series, distributions, top talkers, confidence histogram |
-| GET | `/api/model` | live model vs batch model, runtime counters |
-| GET | `/api/detections` | rule hit counts and detector catalogue |
-| GET | `/api/sensors` | sensor state, ingestion offsets, DB/API/WS status, processing delay |
-| POST | `/api/v1/zeek/ingest/records` | authenticated push of raw Zeek records from a sensor (requires `X-API-Key`) |
-| WS | `/api/ws` | `hello`, `event`, `metrics`, `ping` |
+| Everything | `python -m pytest tests/ -q` | **267 passed, 1 skipped** (the skip needs the `dvc` binary) |
+| Streamlit console | `python -m pytest tests/test_streamlit_app.py -q` | **43 passed** |
+| Compile | `python -m compileall -q src app tests scripts train.py sensor.py` | clean |
+| Lint (errors only) | `python -m ruff check --select E9,F63,F7,F82 src tests app scripts` | clean |
+
+`tests/test_streamlit_app.py` covers artefact availability, the 78 → 68 contract, single and batch
+predictions against real labelled rows, every validation failure mode (missing columns,
+non-numeric rows, empty file, oversized upload, too many rows), metrics and drift parsing, a real
+`streamlit.testing` run of every page, and a click-through of "load sample → classify".
 
 ---
 
-## Dashboard (SOC console)
+## Deployment
 
-The console signs in with the deployment API key and keeps it server-side: the browser only
-receives an HttpOnly session cookie. Every number on every page is a SQL aggregate over
-stored records; with no traffic the pages say **"No new network events received."**
+* **Streamlit Community Cloud** (public demo): [`DEPLOYMENT.md`](DEPLOYMENT.md) — free, no
+  secrets, no paid database.
+* **Render** (real-time NDR service): [`docs/DEPLOY_RENDER.md`](docs/DEPLOY_RENDER.md) and
+  [`docs/DEPLOY_SERVING.md`](docs/DEPLOY_SERVING.md).
+* **Docker**: `deploy/Dockerfile.serving` builds the FastAPI + dashboard image;
+  `deploy/docker-compose.yml` adds the Zeek sensor container.
 
-| Page | Route | What it shows |
-|---|---|---|
-| Security overview | `/#/` | events, scored, attacks, benign, unclassified, detection rate, sensors online, dead letters; events-over-time, benign vs malicious, severity, confidence, protocols, top talkers, volume; recent detections |
-| Live monitoring | `/#/live` | WebSocket stream (polling fallback) with timestamp, endpoints, ports, proto/state, label, confidence, severity, model; pause/clear; stream health |
-| Threat detection | `/#/threats` | attacks only, severity bands with counts, model/label filters, distribution chart, click-through to evidence |
-| Detection investigation | `/#/investigate` | search by IP/label/service/sensor, severity/model/status/time filters, pagination, full-record drawer (probabilities + original Zeek JSON), CSV export |
-| Network sensors | `/#/sensors` | per-sensor events/scored/unclassified/attacks/duplicates/rejected, last event, heartbeat and agent identity, liveness verdict and reason, ingestion diagnostics, auth failures, recent batches |
-| Model monitoring | `/#/models` | CICIDS2017 and Zeek models side by side: estimator, version, schema, classes, counters, last inference, latency policy, explicit "experimental" banner |
-| System health | `/#/system` | application status, uptime, database integrity, WebSocket, deployed commit and branch, component list, endpoint map |
-| Traffic analytics | `/#/analytics` | 24 h volume, protocols, log types, top sources/destinations, confidence histogram |
-
----
-
-## Hosted deployment (Render)
-
-`render.yaml` deploys the API, WebSocket and dashboard as one Docker web service
-(the Zeek sensor stays on your network and pushes records over HTTPS). The
-step-by-step guide — Blueprint import, environment variables, persistent disk,
-free-plan caveats, sensor forwarding and verification — is in
-[`docs/DEPLOY_RENDER.md`](docs/DEPLOY_RENDER.md).
-
-```bash
-# on the sensor host, with the same NDR_API_KEY the service uses
-python scripts/zeek_forward.py --url https://<service>.onrender.com \
-    --log-dir /opt/zeek/logs/current --self-test     # prove the path first
-python scripts/zeek_forward.py --url https://<service>.onrender.com \
-    --log-dir /opt/zeek/logs/current --follow        # then tail for real
-```
-
-The agent heartbeats every 30 s, persists byte offsets per log file (surviving
-restarts and Zeek rotation) and retries transient failures. Full runbook,
-endpoint table and troubleshooting: [`docs/INGESTION.md`](docs/INGESTION.md).
-
-### The production service (`src.serving`, `/api/v1`)
-
-The service at `https://network-intrusion-detection-advanced.onrender.com` runs
-`src.serving.app` and serves the React console plus every API on one URL. Render tracks
-the branch `feature/realtime-ndr-platform`; the dashboard bundle is committed, so the
-Python-only build command works unchanged. Settings, environment variables, auth and the
-troubleshooting table are in [`docs/DEPLOY_SERVING.md`](docs/DEPLOY_SERVING.md).
-
-```bash
-curl -X POST "$BASE/api/v1/zeek/ingest/records" \
-  -H "X-API-Key: $NDR_API_KEY" -H "Content-Type: application/json" \
-  -d '{"records": [<raw Zeek conn.log JSON object>]}'
-```
-
-Both apps accept `NDR_API_KEY` **or** `IDS_API_KEY`, so one Render secret
-configures both. Data endpoints fail closed: `503 auth_not_configured` when no
-key is set, `401 invalid_api_key` on a mismatch, and `/api/v1/health` is public
-so a misconfigured deployment is diagnosable instead of opaque.
+The audit that preceded this work — blockers found, dependency conflicts, security review — is in
+[`DEPLOYMENT_AUDIT.md`](DEPLOYMENT_AUDIT.md).
 
 ---
 
 ## Repository layout
 
+```text
+app/                    Streamlit console
+  streamlit_app.py      entry point (st.navigation, 7 pages)
+  services/             model_loader, prediction_service, data_service,
+                        metrics_service, drift_service, config
+  views/                overview, performance, comparison, drift,
+                        single, batch, mlops
+  components/           dark SOC theme + Plotly chart helpers
+  data/sample_flows.csv 20 real labelled rows for the demo
+src/serving/            FastAPI app + shared Predictor (78 → 68 inference contract)
+src/realtime/           Zeek parsing, incremental reader, features, model, detectors, store
+src/ingestion/zeek/     sensor-side ingestion
+src/pipelines/          CICIDS2017 batch pipeline (DVC stage `ml_pipeline`)
+src/features/           cleaning, preprocessing, transformation, validation
+src/models/             batch training, evaluation, MLflow tracking
+frontend/               React + TypeScript SOC console
+models/                 best_model.joblib, preprocessor.joblib, zeek/ (committed)
+reports/                evaluation, comparison, dataset profile, drift report, model card
+scripts/                fetch_models.py, zeek_forward.py, zeek_live.sh, replay_zeek_holdout.py
+tests/                  267 tests (pipeline contract, API, realtime, Streamlit app)
+docs/                   architecture, deployment and ingestion runbooks
+.streamlit/config.toml  dark theme + upload limits
+requirements.txt        app runtime (Streamlit Cloud)
+requirements-pipeline.txt  full MLOps/API/test stack (superset)
 ```
-src/api/            FastAPI app, routes, model service
-src/realtime/       Zeek parsing, reader, features, model, detectors, store, service, training
-src/pipelines/      legacy CICIDS2017 batch pipeline
-src/features/       cleaning, preprocessing, transformation, validation
-src/models/         batch training and evaluation (LR / DT / RF)
-frontend/           React + TypeScript + Vite + Recharts dashboard
-models/             zeek/ live model, best_model.joblib batch model
-reports/            evaluation reports, threshold sweep, model card
-scripts/            run_api.sh, zeek_live.sh, replay_zeek_holdout.py, zeek_forward.py
-tests/              85 tests (parser, features, store, reader, detectors, API)
-docs/               PROJECT_ARCHITECTURE.md, DEPLOY_RENDER.md, DEPLOY_SERVING.md
-render.yaml         Render Blueprint (web service + persistent disk)
-```
+
+---
+
+## Real-time NDR service (preserved)
+
+The Zeek-driven platform that predates the Streamlit console still works and is still tested:
+
+| Capability | State |
+|---|---|
+| Zeek `conn.log` ingestion (TSV and JSON), incremental with rotation handling | Implemented, tested |
+| SQLite persistence with duplicate protection and dead letters | Implemented, tested |
+| 23-feature extractor shared by training and inference | Implemented, tested |
+| 10 rule-based behavioural detectors | Implemented, tested |
+| FastAPI REST + WebSocket API, `X-API-Key` auth, sensor heartbeat | Implemented, tested, run end-to-end |
+| React SOC console (8 pages, cookie-authenticated live updates) | Built, run in a browser |
+| Authenticated remote ingestion (`POST /api/v1/zeek/ingest/records`) | Implemented, tested, run end-to-end |
+| Live Zeek capture on a real interface | **Not verified here** (no Zeek in this container) |
+
+Key endpoints: `/api/v1/health`, `/api/v1/zeek/ingest/records`, `/api/v1/zeek/sensors/heartbeat`,
+`/api/v1/zeek/ingest/status`, `/ws/alerts`. The legacy `POST /api/ingest/zeek` answers **410
+`endpoint_moved`** with the replacement calls.
+
+Sensor runbook (heartbeats, byte offsets, rotation, `--self-test`):
+[`docs/INGESTION.md`](docs/INGESTION.md). The previous, NDR-first README is archived at
+[`docs/README_NDR_PLATFORM.md`](docs/README_NDR_PLATFORM.md).
+
+---
 
 ## Configuration
 
-All runtime settings are environment variables (see `src/realtime/config.py`):
-`NDR_ZEEK_LOG_DIR`, `NDR_DB_PATH`, `NDR_MODEL_PATH`, `NDR_SENSOR_ID`, `NDR_SENSOR_MODE`,
-`NDR_POLL_INTERVAL`, `NDR_INGEST_ENABLED`, `NDR_CORS_ORIGINS`, `NDR_RETENTION_DAYS`,
-`NDR_FRONTEND_DIST`, `NDR_METRICS_WINDOW`, `NDR_WS_METRICS_INTERVAL`, `NDR_MAX_WS_CLIENTS`,
-`NDR_WS_QUEUE_SIZE`, `NDR_API_HOST`, `NDR_API_PORT` (or `PORT`, which hosted platforms
-inject), `NDR_API_KEY`, `NDR_INGEST_MAX_BATCH`.
+The Streamlit app needs **no configuration**. `IDS_MODEL_PATH` / `IDS_PREPROCESSOR_PATH` can point
+at alternative artefacts; upload limits live in `.streamlit/config.toml` (`maxUploadSize = 25`) and
+`app/services/config.py`.
 
-`NDR_API_KEY` is the one secret. When set, every data endpoint requires it: machines send
-`X-API-Key`, browsers post it once to `POST /api/v1/session` and then carry an HttpOnly
-session cookie (no key in the bundle, no key in `localStorage`). The cookie authorises
-reads only; ingestion still needs the header. Without a key the data endpoints fail closed
-with `503 auth_not_configured`.
+The NDR service takes environment variables only (see `src/realtime/config.py` and
+`src/serving/config.py`): `NDR_ZEEK_LOG_DIR`, `NDR_DB_PATH`, `NDR_MODEL_PATH`, `NDR_SENSOR_ID`,
+`NDR_SENSOR_MODE`, `NDR_POLL_INTERVAL`, `NDR_INGEST_ENABLED`, `NDR_CORS_ORIGINS`,
+`NDR_RETENTION_DAYS`, `NDR_FRONTEND_DIST`, `NDR_METRICS_WINDOW`, `NDR_WS_METRICS_INTERVAL`,
+`NDR_MAX_WS_CLIENTS`, `NDR_API_HOST`, `NDR_API_PORT` (or `PORT`), `NDR_API_KEY`,
+`NDR_INGEST_MAX_BATCH`. `IDS_*` names are accepted as aliases.
 
-## Known limitations
+`NDR_API_KEY` is the only secret. Without it the data endpoints fail closed (`503
+auth_not_configured`); with it, machines send `X-API-Key` and browsers exchange it once for an
+HttpOnly session cookie. No secret belongs in this repository.
 
-No live sensor validation in this environment; weak cross-dataset transfer; metadata-only
-detection (no payload analysis); SQLite single-node storage; authentication fails closed but
-is only as strong as the shared key; heuristic detector thresholds that need
-per-site tuning; on a Render free instance the SQLite file is ephemeral, so durable event
-history needs a paid plan with a disk (see `docs/DEPLOY_RENDER.md`). The full list, with context, is in
-[`docs/PROJECT_ARCHITECTURE.md`](docs/PROJECT_ARCHITECTURE.md#12-current-limitations).
+---
+
+## Limitations
+
+* **The demo classifies one dataset.** Binary BENIGN/DDoS on a near-separable capture; the 0.999
+  scores do not transfer to unseen traffic (the Zeek model scores 0.00 recall on an unseen-dataset
+  probe).
+* **Flow metadata only.** No payload inspection, no TLS inspection, no host telemetry.
+* **Artefact/runtime version skew.** The committed artefacts were pickled with scikit-learn 1.8.0
+  and load under the pinned 1.9.1, which emits an `InconsistentVersionWarning`. Predictions are
+  verified against labelled rows in the test suite; `dvc repro` regenerates the artefacts with the
+  pinned version.
+* **Blank features are zero.** For a partial single-flow payload, unset features enter the
+  transformer as `0.0` — documented serving behaviour, not a measurement.
+* **No auth on the public demo.** The Streamlit app is read-only and stateless, but anyone with the
+  URL can use it.
+* **The real-time platform** has weak cross-dataset transfer, SQLite single-node storage and needs
+  a paid Render disk for durable event history; see
+  [`docs/PROJECT_ARCHITECTURE.md`](docs/PROJECT_ARCHITECTURE.md#12-current-limitations).
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE). CICIDS2017 is distributed by the Canadian Institute for
+Cybersecurity under its own terms; the raw data is not redistributed here.

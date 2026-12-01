@@ -6,13 +6,23 @@ Repository notes for automated agents and contributors.
 
 - Python 3.13 at `/usr/local/bin/python`; run everything from the repository root.
 - `requirements.txt` is UTF-8 (the old UTF-16 note was wrong; the BOM was removed).
+- Two dependency sets, on purpose: `requirements.txt` is the Streamlit app runtime (Streamlit
+  Community Cloud installs exactly this) and `requirements-pipeline.txt` is the superset
+  (`-r requirements.txt` + MLflow, DVC, Evidently, FastAPI, pytest). Installing the pipeline set
+  pins `plotly==5.24.1` because `evidently==0.7.23` requires `plotly<6`; do not bump plotly in
+  `requirements.txt` without re-checking `pip install -r requirements-pipeline.txt`.
 - Frontend: Node 22+ / npm, Vite, React 19, TypeScript, Recharts.
 
 ## Commands
 
 ```bash
-# tests (201)
+# full suite (267 passed, 1 skipped)
 PYTHONPATH=$PWD python -m pytest tests/ -q
+
+# Streamlit demo console (43 tests) and the app-only environment
+python -m pip install -r requirements.txt
+python -m pytest tests/test_streamlit_app.py -q
+streamlit run app/streamlit_app.py          # http://localhost:8501
 
 # remote-ingestion smoke test against a running API
 NDR_API_KEY=dev-key PYTHONPATH=$PWD python scripts/zeek_forward.py \
@@ -160,3 +170,25 @@ PYTHONPATH=$PWD python -m src.realtime.training --output-dir models/zeek
 - `frontend/dist` is committed, so any dashboard change needs `cd frontend && npm run build`
   committed alongside the source, otherwise the deployed bundle keeps the old UI.
 
+
+## Streamlit demo console (`app/`)
+
+- Entry point `app/streamlit_app.py` (Streamlit Cloud "main file path"). It imports
+  `src.serving.predictor`; never re-implement the 78 → 68 preprocessing in `app/`, or the demo
+  and the production API will disagree.
+- All paths live in `app/services/config.py` and resolve from the repository root, which is also
+  inserted into `sys.path` (Streamlit does not add the cwd).
+- `models/best_model.joblib`, `models/preprocessor.joblib` and `reports/*` are **committed to git**
+  (the app must load without `dvc pull`). `data/processed/` and the raw CSVs stay DVC-only.
+- Artefacts were pickled with scikit-learn 1.8.0 and load under 1.9.1, which raises
+  `InconsistentVersionWarning`; tests assert predictions on real labelled rows, so the warning is
+  cosmetic. `dvc repro` re-pickles with the pinned version.
+- Upload limits: `.streamlit/config.toml` (`maxUploadSize = 25`) is Streamlit's own cap;
+  `app/services/config.py` (`MAX_UPLOAD_BYTES` 20 MB, `MAX_BATCH_ROWS` 50,000) is the stricter
+  app-level check that the tests exercise.
+- No external font CDN and no emoji in the chrome: locked-down browsers render the text of an icon
+  font (or tofu) instead of the glyph. Use CSS pills (`ui.pill`) and system font stacks.
+- `st.navigation` renders its menu at the top of the sidebar, so brand/status blocks written before
+  `navigation.run()` appear underneath it; `st.logo()` is the only thing that renders above.
+- Deploying: `DEPLOYMENT.md` (Streamlit Cloud, verification commands, troubleshooting table).
+  Pre-deployment audit: `DEPLOYMENT_AUDIT.md`.
