@@ -206,6 +206,20 @@ second, derived from SQLite aggregates — the dashboard never invents numbers.
 
 ```
 Network-Intrusion-Detection-Advanced-MLOps/
+├── app/                           Streamlit console (public demo)
+│   ├── streamlit_app.py           entry point: st.navigation, 7 pages, sidebar status
+│   ├── services/
+│   │   ├── config.py              paths (repo root, artefacts, upload guards)
+│   │   ├── model_loader.py        cached Predictor + serving-validation report
+│   │   ├── prediction_service.py  single/batch scoring, upload validation, CSV export
+│   │   ├── data_service.py        dataset profile + real labelled sample rows
+│   │   ├── metrics_service.py     training/evaluation/comparison JSON readers
+│   │   └── drift_service.py       parses the embedded payload of the Evidently report
+│   ├── views/                     overview, performance, comparison, drift, single,
+│   │                              batch, mlops
+│   ├── components/                ui.py (theme, hero, KPI, pills), charts.py
+│   ├── data/sample_flows.csv      20 labelled CICIDS2017 rows shipped with the app
+│   └── assets/logo.svg
 ├── src/
 │   ├── api/
 │   │   ├── app.py                 FastAPI factory, lifespan, WS hub, metrics ticker
@@ -223,6 +237,7 @@ Network-Intrusion-Detection-Advanced-MLOps/
 │   │   ├── broadcast.py           ConnectionManager (WebSocket fan-out)
 │   │   ├── datasets.py            CICIDS2017 / UNSW-NB15 / NSL-KDD loaders
 │   │   └── training.py            training, threshold tuning, evaluation, model card
+│   ├── serving/                   production FastAPI app + shared Predictor (78 → 68)
 │   ├── pipelines/pipeline.py      legacy CICIDS2017 batch pipeline (9 stages)
 │   ├── features/                  cleaning, preprocessing, transformation, validation
 │   ├── models/                    train_model.py, evaluate_model.py (LR/DT/RF)
@@ -237,6 +252,7 @@ Network-Intrusion-Detection-Advanced-MLOps/
 │   └── dist/                      production build served by FastAPI
 ├── models/
 │   ├── best_model.joblib          batch CICIDS2017 model (legacy pipeline output)
+│   ├── preprocessor.joblib        ColumnTransformer bundle (committed)
 │   └── zeek/                      zeek_model.joblib + metadata JSON (live model)
 ├── data/
 │   ├── raw/                       CICIDS2017 CSV
@@ -254,11 +270,16 @@ Network-Intrusion-Detection-Advanced-MLOps/
 │   ├── run_api.sh                 uvicorn + built dashboard
 │   ├── zeek_live.sh               Zeek on an interface → data/zeek_logs/conn.log
 │   └── replay_zeek_holdout.py     replay held-out flows into conn.log
-├── tests/                         85 tests (unit + API + WebSocket)
+├── tests/                         267 tests (pipeline, API, WebSocket, Streamlit app)
+├── DEPLOYMENT.md                  public demo deployment guide (Streamlit Cloud)
+├── DEPLOYMENT_AUDIT.md            audit of artefacts, dependencies, security
 ├── docs/PROJECT_ARCHITECTURE.md   this file
 ├── dvc.yaml / dvc.lock            batch pipeline stages
 ├── params.yaml                    batch hyper-parameters
-├── requirements.txt               Python dependencies (UTF-8)
+├── requirements.txt               app runtime (Streamlit Cloud installs this)
+├── requirements-pipeline.txt      full MLOps/API/test stack (superset)
+├── runtime.txt                    Python 3.13 pin for Streamlit Cloud
+├── .streamlit/config.toml         dark theme, upload limit, XSRF
 └── .github/workflows/             ci.yml, cd.yml
 ```
 
@@ -766,3 +787,81 @@ Long term
 - Graph-based lateral-movement detection over the asset inventory.
 - Analyst feedback loop that turns confirmed/false alerts into labelled data for retraining.
 - Multi-tenant sensor fleet with central model registry and staged rollouts.
+
+---
+
+## 14. Streamlit demonstration console (`app/`)
+
+The repository ships a second, self-contained surface: a Streamlit app that demonstrates the
+batch model and the MLOps artefacts on a public URL. It exists because the React console needs the
+real-time service (SQLite disk, API key, inbound sensor), which is too much machinery for a link
+you send to a reviewer.
+
+### 14.1 Why it is a separate surface, not a rewrite
+
+| Concern | React console (`frontend/` + `src/serving/`) | Streamlit console (`app/`) |
+|---|---|---|
+| Data source | live SQLite written by Zeek ingestion | committed artefacts in `models/` and `reports/` |
+| State | server-side database | stateless; nothing is written |
+| Auth | `X-API-Key` exchanged for a session cookie | none (read-only demo) |
+| Audience | operators watching a sensor | reviewers checking the ML and the MLOps story |
+| Host | Render (Docker, persistent disk) | Streamlit Community Cloud (free) |
+
+Both call `src.serving.predictor.load_predictor()`. That is deliberate: a second copy of the
+78 → 68 preprocessing would drift from the production path and silently produce different
+predictions.
+
+### 14.2 Module reference
+
+| Module | Responsibility |
+|---|---|
+| `app/streamlit_app.py` | `st.set_page_config`, sidebar (model status, drift status, selected model, test F1), `st.navigation` with three groups: Monitor, Detect, Platform |
+| `app/services/config.py` | repository-relative paths, upload guards (20 MB / 50,000 rows), `sys.path` bootstrap so `src.*` imports work under Streamlit |
+| `app/services/model_loader.py` | `st.cache_resource` wrapper around the shared `Predictor`; returns `(predictor, error)` instead of raising, so the UI can explain a missing artefact |
+| `app/services/prediction_service.py` | `read_upload` (name, size, emptiness, row count, schema), `predict_batch` (per-row numeric validation, `±inf` substitution, rejection listing), `summary_counts`, `results_csv`, `rejections_frame`; `FEATURE_GROUPS` (six UI sections covering all 78 columns) |
+| `app/services/data_service.py` | reads `reports/dataset_profile.json` (totals, per-file rows/columns/schema), `reports/dataset_summary.csv`, and ships 20 real labelled rows in `app/data/sample_flows.csv` |
+| `app/services/metrics_service.py` | reads `reports/training_results.json`, `reports/model_evaluation/evaluation_results.json`, `model_comparison.csv`, `serving_validation.json`; builds the algorithm table and the classification-report frame (including sklearn averages) |
+| `app/services/drift_service.py` | extracts the `evidently_ui` JSON payload embedded in `reports/data_drift_report.html`, exposing dataset drift, drifted columns, share, per-feature score/test, and the raw HTML for download |
+| `app/views/*.py` | one `render()` per page; no business logic beyond presentation |
+| `app/components/ui.py` | CSS theme (dark SOC palette, cards, KPI tiles, pills, hero, section headers, footer), inline SVG logo, estimator display names |
+| `app/components/charts.py` | Plotly helpers (donut, bar, histogram, horizontal bar) with a shared dark template |
+
+### 14.3 Data flow
+
+```
+user action ──► app/views/*.py ──► app/services/*  ──► models/*.joblib + reports/*
+                                        │
+                                        └──► src/serving/predictor.py
+                                             (feature_order → ±inf → ColumnTransformer
+                                              → model_features → predict_proba)
+```
+
+The app never trains, never writes and never calls the network. Every displayed number is either a
+field from a committed report or a fresh prediction from the committed bundle.
+
+### 14.4 Design decisions worth knowing
+
+* **Degrade instead of crash.** `model_loader` returns an error string; pages call
+  `ui.require_model()` which shows the failure and `st.stop()`s only that page. A deployment with
+  a missing `.joblib` still renders the rest of the console.
+* **Upload validation is explicit.** Missing columns are reported by name (the error lists *which*
+  of the 78 are absent), non-numeric rows are excluded rather than coerced, and `±inf` /
+  `NaN` cells are counted and disclosed before scoring. Silent coercion would turn a malformed
+  CSV into a confident-looking lie.
+* **No fake activity.** There is no "live" tab in the demo app. Fabricating events to animate a
+  dashboard is the failure mode this project is explicitly built to avoid.
+* **Self-contained styling.** No external font CDN and no emoji glyphs in the chrome: system font
+  stacks and CSS-drawn pills render identically on locked-down corporate browsers.
+* **One dependency set per surface.** `requirements.txt` is the app (Streamlit Cloud installs it);
+  `requirements-pipeline.txt` is the superset for DVC/MLflow/Evidently/FastAPI and the full test
+  suite. CI installs the app set in its own job to prove the deployment set is complete.
+
+### 14.5 Verified behaviour
+
+`tests/test_streamlit_app.py` (43 tests) asserts: the artefacts exist and load; `feature_order`
+(78) and `model_features` (68) match the estimator's `feature_names_in_`; single and batch
+predictions reproduce the labels of the real sample rows (20/20); every rejection path (wrong
+extension, empty file, header-only file, oversized payload, too many rows, missing columns,
+non-numeric rows, no scorable rows) raises a typed error; metrics and drift parse from the real
+reports; and every page renders without an exception under `streamlit.testing.v1.AppTest`,
+including a scripted "load DDoS sample → classify → expect DDoS".

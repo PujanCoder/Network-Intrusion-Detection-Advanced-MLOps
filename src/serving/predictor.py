@@ -180,6 +180,35 @@ class Predictor:
             out["proba_attack"] = self._attack_proba(proba)
         return out
 
+    def predict_frame(self, frame: pd.DataFrame) -> pd.DataFrame:
+        """Score many flows with one transform (batch uploads, bulk replays).
+
+        Input is reindexed to ``feature_order``, so column order in the caller's
+        frame is irrelevant and extra columns are ignored; missing features become
+        NaN and follow the same sanitiser path as a single row. An empty frame
+        yields an empty frame with the output columns, never an exception.
+        """
+
+        columns = ["label", "is_attack", "confidence", "proba_attack"]
+        if frame.empty:
+            return pd.DataFrame({name: pd.Series(dtype="float64" if "proba" in name or name == "confidence" else "object") for name in columns})
+
+        prepared = frame.reindex(columns=self.feature_order)
+        X = self._transform(prepared)
+        predictions = self.model.predict(X)
+
+        out = pd.DataFrame({"label": [str(p) for p in predictions]})
+        out["is_attack"] = [self._is_attack(p) for p in predictions]
+        if hasattr(self.model, "predict_proba"):
+            proba = self.model.predict_proba(X)
+            out["confidence"] = proba.max(axis=1)
+            attack_columns = [i for i, label in enumerate(self.classes) if self._is_attack(label)]
+            out["proba_attack"] = proba[:, attack_columns[0]] if attack_columns else 0.0
+        else:
+            out["confidence"] = np.nan
+            out["proba_attack"] = np.nan
+        return out
+
     def _is_attack(self, pred) -> bool:
         return str(pred).lower() not in ("0", "benign", "normal", "background")
 
