@@ -207,7 +207,7 @@ second, derived from SQLite aggregates — the dashboard never invents numbers.
 ```
 Network-Intrusion-Detection-Advanced-MLOps/
 ├── app/                           Streamlit console (public demo)
-│   ├── streamlit_app.py           entry point: st.navigation, 7 pages, sidebar status
+│   ├── streamlit_app.py           entry point: st.navigation, 8 pages, sidebar status
 │   ├── services/
 │   │   ├── config.py              paths (repo root, artefacts, upload guards)
 │   │   ├── model_loader.py        cached Predictor + serving-validation report
@@ -238,6 +238,7 @@ Network-Intrusion-Detection-Advanced-MLOps/
 │   │   ├── datasets.py            CICIDS2017 / UNSW-NB15 / NSL-KDD loaders
 │   │   └── training.py            training, threshold tuning, evaluation, model card
 │   ├── serving/                   production FastAPI app + shared Predictor (78 → 68)
+│   ├── live/                      packet capture → flows → 78 features → Predictor → SQLite/API
 │   ├── pipelines/pipeline.py      legacy CICIDS2017 batch pipeline (9 stages)
 │   ├── features/                  cleaning, preprocessing, transformation, validation
 │   ├── models/                    train_model.py, evaluate_model.py (LR/DT/RF)
@@ -259,7 +260,8 @@ Network-Intrusion-Detection-Advanced-MLOps/
 │   ├── external/                  unsw-nb15/, nsl-kdd/
 │   ├── processed/, interim/       batch pipeline artefacts
 │   ├── zeek_logs/                 Zeek conn.log (sensor output)
-│   └── realtime/ndr.db            SQLite database
+│   ├── realtime/ndr.db            SQLite database
+│   └── live/live.db               live sensor SQLite (git-ignored)
 ├── reports/
 │   ├── zeek_model/                evaluation.json, threshold_analysis.csv,
 │   │                              false_positives.csv, false_negatives.csv,
@@ -270,7 +272,7 @@ Network-Intrusion-Detection-Advanced-MLOps/
 │   ├── run_api.sh                 uvicorn + built dashboard
 │   ├── zeek_live.sh               Zeek on an interface → data/zeek_logs/conn.log
 │   └── replay_zeek_holdout.py     replay held-out flows into conn.log
-├── tests/                         267 tests (pipeline, API, WebSocket, Streamlit app)
+├── tests/                         347 tests (pipeline, API, WebSocket, live sensor, Streamlit app)
 ├── DEPLOYMENT.md                  public demo deployment guide (Streamlit Cloud)
 ├── DEPLOYMENT_AUDIT.md            audit of artefacts, dependencies, security
 ├── docs/PROJECT_ARCHITECTURE.md   this file

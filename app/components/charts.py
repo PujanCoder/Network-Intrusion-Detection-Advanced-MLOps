@@ -58,6 +58,32 @@ def grouped_bar(categories: list[str], series: dict[str, list[float]], colours: 
     return apply(fig, height=height, title=title)
 
 
+def lines(
+    x: list[object],
+    series: dict[str, list[float | None]],
+    colours: dict[str, str],
+    *,
+    title: str = "",
+    height: int = 300,
+    ylabel: str = "",
+) -> go.Figure:
+    fig = go.Figure()
+    for name, values in series.items():
+        fig.add_trace(
+            go.Scatter(
+                x=x,
+                y=values,
+                mode="lines",
+                name=name,
+                line=dict(color=colours.get(name, ui.CYAN), width=2),
+                connectgaps=False,
+            )
+        )
+    if ylabel:
+        fig.update_yaxes(title_text=ylabel)
+    return apply(fig, height=height, title=title)
+
+
 def histogram(values: list[float], colour: str, *, title: str = "", height: int = 300, xlabel: str = "") -> go.Figure:
     fig = go.Figure(go.Histogram(x=values, marker_color=colour, nbinsx=30))
     if xlabel:

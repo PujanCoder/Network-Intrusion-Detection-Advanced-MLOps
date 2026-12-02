@@ -146,6 +146,15 @@ button[data-baseweb="tab"] {{ font-weight: 550; letter-spacing: 0.01em; }}
 .ndr-verdict .meta {{ font-size: 0.85rem; color: #b6c4d8; }}
 
 .ndr-foot {{ margin-top: 2rem; padding-top: 0.8rem; border-top: 1px solid rgba(148,163,184,0.12); color: #7385a1; font-size: 0.76rem; }}
+
+.ndr-banner {{
+  display: flex; gap: 0.7rem; align-items: flex-start;
+  border-radius: 14px; padding: 0.8rem 1rem; margin: 0.2rem 0 0.9rem 0;
+  border: 1px solid var(--accent, {AMBER});
+  background: color-mix(in srgb, var(--accent, {AMBER}) 11%, rgba(11,18,32,0.78));
+}}
+.ndr-banner .title {{ font-weight: 700; color: var(--accent, {AMBER}); letter-spacing: 0.02em; }}
+.ndr-banner .body {{ color: #c7d2e4; font-size: 0.86rem; }}
 </style>
 """
 
@@ -201,6 +210,16 @@ def kpi_grid(items: Iterable[tuple[str, str, str, str]]) -> None:
             f'<div class="hint">{esc(hint)}</div></div>'
         )
     st.markdown(f'<div class="ndr-kpi-grid">{"".join(cards)}</div>', unsafe_allow_html=True)
+
+
+def banner(title: str, body: str, state: str = "warn") -> None:
+    colour = _STATE_COLORS.get(state, AMBER)
+    st.markdown(
+        f'<div class="ndr-banner" style="--accent:{colour}">'
+        f'<div><div class="title">{esc(title)}</div><div class="body">{esc(body)}</div></div>'
+        f"</div>",
+        unsafe_allow_html=True,
+    )
 
 
 def verdict(label: str, headline: str, meta: str, state: str = "info") -> None:
