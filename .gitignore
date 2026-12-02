@@ -243,6 +243,7 @@ data/external/
 # Real-time NDR runtime state
 data/realtime/
 data/zeek_logs/
+data/live/
 *.db
 *.db-wal
 *.db-shm

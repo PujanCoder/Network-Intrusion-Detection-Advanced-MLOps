@@ -90,10 +90,13 @@ def _sidebar() -> None:
 def main() -> None:
     _sidebar()
 
-    from app.views import batch, comparison, drift, mlops, overview, performance, single
+    from app.views import batch, comparison, drift, live, mlops, overview, performance, single
 
     navigation = st.navigation(
         {
+            "Live": [
+                st.Page(live.render, title="Live monitoring", url_path="live"),
+            ],
             "Monitor": [
                 st.Page(overview.render, title="Overview", url_path="overview", default=True),
                 st.Page(performance.render, title="Model performance", url_path="performance"),

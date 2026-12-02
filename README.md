@@ -6,15 +6,19 @@
 [![License](https://img.shields.io/badge/license-MIT-22d3ee)](LICENSE)
 
 A machine-learning platform for network intrusion detection, built on CICIDS2017 and delivered
-two ways from one repository:
+three ways from one repository:
 
 * a **public Streamlit console** — a SOC-style dashboard that scores single flows and CSV batches
   with the committed model and shows the real evaluation, comparison and drift artefacts;
 * the **real-time NDR service** — Zeek ingestion, rule detectors, a FastAPI + WebSocket API and a
-  React console, deployed on Render.
+  React console, deployed on Render;
+* a **packet-level live sensor** — Scapy capture → bidirectional flows → the exact 78 CICIDS
+  features → the committed model → SQLite, alerts and a continuously updating Live Monitoring
+  page. It can run locally against a real NIC, or in an explicitly labelled demo replay on
+  Streamlit Cloud.
 
-Both load the same trained artefacts and reuse the same preprocessing code. Nothing in the UI is
-simulated: a missing artefact produces an explanation, not a fake prediction.
+All paths load the same trained artefacts and reuse `src/serving/predictor.py`. Nothing in the UI
+is simulated: a missing artefact produces an explanation, not a fake prediction.
 
 > **Scope, stated plainly.** This is a machine-learning *demonstration* on a public research
 > dataset. It classifies flow features; it does not inspect payloads, and it is not a replacement
@@ -38,6 +42,7 @@ simulated: a missing artefact produces an explanation, not a fake prediction.
 - [Deployment](#deployment)
 - [Repository layout](#repository-layout)
 - [Real-time NDR service](#real-time-ndr-service)
+- [Packet-level live sensor](#packet-level-live-sensor)
 - [Configuration](#configuration)
 - [Limitations](#limitations)
 
@@ -67,6 +72,7 @@ credential or external AI API is contacted at runtime.
 | Batch CSV — validation report and CSV export | _add `docs/img/batch.png`_ |
 | Data drift — Evidently verdict and per-feature scores | _add `docs/img/drift.png`_ |
 | MLOps pipeline — stage-by-stage artefact checks | _add `docs/img/mlops.png`_ |
+| Live monitoring — capture status, flows, predictions, alerts | _add `docs/img/live-monitoring.png`_ |
 
 The placeholders are deliberate: publishing screenshots of a UI that has not been deployed would
 misrepresent what a visitor will see. Capture them after the first deployment.
@@ -99,6 +105,13 @@ per-feature scores, the statistical test used, and the full 7.7 MB HTML report a
 **MLOps pipeline** — every stage checked against the artefact it should have produced (DVC lock,
 outlier report, preprocessor bundle, drift report, evaluation JSON, model files) with sizes,
 timestamps and hashes; a stage is only marked verified when the file is present.
+
+**Live monitoring** (new) — a dedicated page for the packet-level sensor: capture status and
+uptime, packets/flows/classification counters, real packet and byte rates, queue and prediction
+latency, a continuously refreshed prediction table, benign-vs-malicious and protocol charts,
+incident severity, acknowledgement and filters, plus start/stop/restart, interface/filter/timeout
+controls and a separate, labelled demo replay. Every number comes from captured or replayed
+events; an idle sensor says "No new network events received."
 
 ---
 
@@ -134,8 +147,25 @@ The Streamlit console imports `src.serving.predictor` directly — the same modu
 API uses — so there is exactly one implementation of the feature ordering, the `±inf` handling,
 the transformer call and the 68-column selection.
 
+The packet-level sensor adds a second, independent path next to Zeek:
+
+```text
+NIC / pcap ─► Scapy capture ─► bidirectional flow table ─► 78 CICIDS features
+                                                              │
+                                          src.serving.predictor (78 → 68)
+                                                              │
+                     ┌────────────────────────────────────────┴────────┐
+                     ▼                                                 ▼
+              SQLite event store                                  alert rules
+                     │                                                 │
+                     └──────────────────┬──────────────────────────────┘
+                                        ▼
+                         /api/v1/live/* + /ws/live ─► Streamlit Live page
+```
+
 Full system documentation, including the Zeek path, the database schema and the API surface:
-[`docs/PROJECT_ARCHITECTURE.md`](docs/PROJECT_ARCHITECTURE.md).
+[`docs/PROJECT_ARCHITECTURE.md`](docs/PROJECT_ARCHITECTURE.md). The packet sensor is documented in
+[`docs/REALTIME_ARCHITECTURE.md`](docs/REALTIME_ARCHITECTURE.md).
 
 ---
 
@@ -216,7 +246,7 @@ dvc.yaml   ──┘                              │
                                             ├─► MLflow (local sqlite:///mlflow.db, or DagsHub)
                                             └─► git commit (models, reports)
 
-GitHub Actions: pytest (267 tests) · compile · ruff · docker build · Streamlit app job
+GitHub Actions: pytest (347 tests) · compile · ruff · docker build · Streamlit app job
 ```
 
 * **DVC** (`dvc.yaml`, `dvc.lock`) owns the batch pipeline: `ml_pipeline` and
@@ -269,7 +299,7 @@ NDR_API_KEY=dev-key PYTHONPATH=$PWD python -m uvicorn src.serving.app:app --host
 
 | Suite | Command | Result |
 |---|---|---|
-| Everything | `python -m pytest tests/ -q` | **267 passed, 1 skipped** (the skip needs the `dvc` binary) |
+| Everything | `python -m pytest tests/ -q` | **347 passed, 1 skipped** (the skip needs the `dvc` binary) |
 | Streamlit console | `python -m pytest tests/test_streamlit_app.py -q` | **43 passed** |
 | Compile | `python -m compileall -q src app tests scripts train.py sensor.py` | clean |
 | Lint (errors only) | `python -m ruff check --select E9,F63,F7,F82 src tests app scripts` | clean |
@@ -299,14 +329,16 @@ The audit that preceded this work — blockers found, dependency conflicts, secu
 
 ```text
 app/                    Streamlit console
-  streamlit_app.py      entry point (st.navigation, 7 pages)
+  streamlit_app.py      entry point (st.navigation, 8 pages)
   services/             model_loader, prediction_service, data_service,
                         metrics_service, drift_service, config
   views/                overview, performance, comparison, drift,
-                        single, batch, mlops
+                        single, batch, mlops, live
   components/           dark SOC theme + Plotly chart helpers
-  data/sample_flows.csv 20 real labelled rows for the demo
+  data/sample_flows.csv 20 real labelled rows for the single-flow demo
+  data/demo_flows.csv   600 real labelled CICIDS rows for live demo replay
 src/serving/            FastAPI app + shared Predictor (78 → 68 inference contract)
+src/live/               packet capture, flows, CICIDS features, SQLite, alerts, engine, API, demo
 src/realtime/           Zeek parsing, incremental reader, features, model, detectors, store
 src/ingestion/zeek/     sensor-side ingestion
 src/pipelines/          CICIDS2017 batch pipeline (DVC stage `ml_pipeline`)
@@ -315,8 +347,9 @@ src/models/             batch training, evaluation, MLflow tracking
 frontend/               React + TypeScript SOC console
 models/                 best_model.joblib, preprocessor.joblib, zeek/ (committed)
 reports/                evaluation, comparison, dataset profile, drift report, model card
-scripts/                fetch_models.py, zeek_forward.py, zeek_live.sh, replay_zeek_holdout.py
-tests/                  267 tests (pipeline contract, API, realtime, Streamlit app)
+scripts/                fetch_models.py, live_sensor.py, live_benchmark.py, zeek_forward.py,
+                        zeek_live.sh, replay_zeek_holdout.py
+tests/                  347 tests (pipeline contract, API, realtime, live sensor, Streamlit)
 docs/                   architecture, deployment and ingestion runbooks
 .streamlit/config.toml  dark theme + upload limits
 requirements.txt        app runtime (Streamlit Cloud)
@@ -350,6 +383,86 @@ Sensor runbook (heartbeats, byte offsets, rotation, `--self-test`):
 
 ---
 
+## Packet-level live sensor
+
+> **What it really does.** Capture → bidirectional flows → the 78 features the committed model
+> expects → the existing `Predictor` → SQLite → alerts → the Live Monitoring page. It does not
+> fabricate traffic, does not generate random predictions and does not claim an attack is proven.
+> The model supports **BENIGN** and **DDoS** only.
+
+### 1. Local capture (Linux or Windows)
+
+```bash
+# Linux: install libpcap and grant capture capability to the venv interpreter
+sudo apt-get install -y libpcap0.8
+sudo setcap cap_net_raw,cap_net_admin=eip "$(readlink -f .venv/bin/python)"
+python scripts/live_sensor.py --list-interfaces
+NDR_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')" \
+  python scripts/live_sensor.py --interface eth0 --filter "tcp or udp" --port 8010
+```
+
+```powershell
+# Windows: install Npcap (WinPcap-compatible mode), then use the exact Scapy interface name
+winget install --id Npcap.Npcap -e
+python scripts/live_sensor.py --list-interfaces
+$env:NDR_API_KEY = "replace-with-a-long-random-value"
+python scripts/live_sensor.py --interface "\Device\NPF_{...}" --filter "tcp or udp" --port 8010
+```
+
+On Windows, run the sensor as Administrator only if Npcap is installed with the admin-only
+restriction. The sensor binds to `127.0.0.1` by default; see
+[`docs/REALTIME_DEPLOYMENT.md`](docs/REALTIME_DEPLOYMENT.md) for TLS/tunnel options.
+
+### 2. Dashboard
+
+```bash
+python -m streamlit run app/streamlit_app.py
+# Live page → Local sensor (in-process) or Remote sensor (http://127.0.0.1:8010 + NDR_SENSOR_KEY)
+```
+
+```bash
+# Remote mode, separate sensor process
+export NDR_SENSOR_URL="http://127.0.0.1:8010"
+export NDR_SENSOR_KEY="replace-with-a-long-random-value"
+python -m streamlit run app/streamlit_app.py
+```
+
+The page refreshes every two seconds with `st.fragment`; no manual refresh is needed. It never
+auto-starts capture.
+
+### 3. Demonstration mode (public Streamlit Cloud)
+
+```bash
+python -m streamlit run app/streamlit_app.py
+# Live page → Start demo
+```
+
+Demo mode replays 600 real, labelled CICIDS2017 rows (300 BENIGN / 300 DDoS) at a configurable rate,
+with pause/resume/restart/stop. Every row is stored with `source=demo`; the page shows a red
+DEMONSTRATION MODE banner and filters live and demo history separately. It needs no Npcap,
+libpcap, admin rights or cloud API. Offline pcap files use `source=pcap` and a third, clearly
+labelled view.
+
+### 4. Verify and test
+
+```bash
+python scripts/live_sensor.py --demo --self-test 10     # full pipeline without a NIC
+python scripts/live_sensor.py --probe --interface eth0  # driver/permission check
+python -m pytest tests/test_live_*.py -q                # 80 live tests
+python scripts/live_benchmark.py --rows 100 --batch-size 32  # measure this host
+```
+
+A real loopback capture in the development container produced 288 packets, 12 bidirectional TCP
+flows and 12 BENIGN predictions with 0 parse errors; the full measurement table and its caveats are
+in [`docs/REALTIME_DEPLOYMENT.md`](docs/REALTIME_DEPLOYMENT.md#measured-behaviour-not-a-production-promise).
+Feature-level fidelity (exact, derived, heuristic, approximate) is listed for all 78 features in
+[`docs/REALTIME_FEATURE_COMPATIBILITY.md`](docs/REALTIME_FEATURE_COMPATIBILITY.md).
+
+Installation: [`docs/REALTIME_INSTALLATION.md`](docs/REALTIME_INSTALLATION.md). Troubleshooting:
+[`docs/REALTIME_TROUBLESHOOTING.md`](docs/REALTIME_TROUBLESHOOTING.md).
+
+---
+
 ## Configuration
 
 The Streamlit app needs **no configuration**. `IDS_MODEL_PATH` / `IDS_PREPROCESSOR_PATH` can point
@@ -366,6 +479,13 @@ The NDR service takes environment variables only (see `src/realtime/config.py` a
 `NDR_API_KEY` is the only secret. Without it the data endpoints fail closed (`503
 auth_not_configured`); with it, machines send `X-API-Key` and browsers exchange it once for an
 HttpOnly session cookie. No secret belongs in this repository.
+
+The packet sensor adds `NDR_LIVE_*` tuning variables (`DB_PATH`, `INTERFACE`, `FILTER`,
+`IDLE_TIMEOUT`, `FLOW_TIMEOUT`, `MAX_FLOWS`, `QUEUE_SIZE`, `BATCH_SIZE`, `RETENTION_DAYS`,
+`SWEEP_INTERVAL`, `METRICS_INTERVAL`, `DEMO_CSV`, `DEMO_RATE`, `DEMO_LOOP`, `SENSOR_ID`,
+`PROMISC`) and, for a hosted dashboard, `NDR_SENSOR_URL`, `NDR_SENSOR_KEY`,
+`NDR_SENSOR_ALLOW_INSECURE`. Defaults are in
+`src/live/config.py`; the UI exposes interface, filter, timeouts, rate and clear-events controls.
 
 ---
 
@@ -386,6 +506,17 @@ HttpOnly session cookie. No secret belongs in this repository.
 * **The real-time platform** has weak cross-dataset transfer, SQLite single-node storage and needs
   a paid Render disk for durable event history; see
   [`docs/PROJECT_ARCHITECTURE.md`](docs/PROJECT_ARCHITECTURE.md#12-current-limitations).
+* **Live capture needs privileges and visibility.** Linux needs CAP_NET_RAW/CAP_NET_ADMIN (or
+  root); Windows needs Npcap. A switched LAN only exposes traffic to/from the host unless a
+  mirror/SPAN port or tap is used. Streamlit Community Cloud cannot capture at all.
+* **Live features are close to, not identical to, CICFlowMeter.** `Destination Port` can be
+  heuristic mid-stream; bulk, subflow and `min_seg_size_forward` are approximate; zero-duration
+  rates use `0.0` instead of `inf`. IP fragments are counted but not reassembled, TCP payload is
+  never reconstructed, and IPv6 extension headers are not followed for transport ports. The
+  compatibility document lists all 78 statuses. Live capture also produces no ground-truth label,
+  so the demo's `actual_label` is shown for demo rows only.
+* **No fake production metrics.** Throughput and latency are whatever the status counters report on
+  the host that ran them; the container measurement is not a capacity guarantee.
 
 ---
 

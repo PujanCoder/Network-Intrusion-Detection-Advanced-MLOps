@@ -8,7 +8,7 @@ Repository notes for automated agents and contributors.
 - `requirements.txt` is UTF-8 (the old UTF-16 note was wrong; the BOM was removed).
 - Two dependency sets, on purpose: `requirements.txt` is the Streamlit app runtime (Streamlit
   Community Cloud installs exactly this) and `requirements-pipeline.txt` is the superset
-  (`-r requirements.txt` + MLflow, DVC, Evidently, FastAPI, pytest). Installing the pipeline set
+  (`-r requirements.txt` + MLflow, DVC, Evidently, FastAPI, Scapy, pytest). Installing the pipeline set
   pins `plotly==5.24.1` because `evidently==0.7.23` requires `plotly<6`; do not bump plotly in
   `requirements.txt` without re-checking `pip install -r requirements-pipeline.txt`.
 - Frontend: Node 22+ / npm, Vite, React 19, TypeScript, Recharts.
@@ -16,7 +16,7 @@ Repository notes for automated agents and contributors.
 ## Commands
 
 ```bash
-# full suite (267 passed, 1 skipped)
+# full suite (347 passed, 1 skipped)
 PYTHONPATH=$PWD python -m pytest tests/ -q
 
 # Streamlit demo console (43 tests) and the app-only environment
@@ -192,3 +192,31 @@ PYTHONPATH=$PWD python -m src.realtime.training --output-dir models/zeek
   `navigation.run()` appear underneath it; `st.logo()` is the only thing that renders above.
 - Deploying: `DEPLOYMENT.md` (Streamlit Cloud, verification commands, troubleshooting table).
   Pre-deployment audit: `DEPLOYMENT_AUDIT.md`.
+
+## Packet-level live sensor (`src/live/`)
+
+- This is a **second** ingestion path, not a replacement for `src/realtime/` (Zeek). Both reuse
+  `src/serving/predictor.py`; never add a second prediction implementation.
+- Pipeline: `packets.py` → `flows.py` (bidirectional, bounded) → `features.py` (78 CICIDS names) →
+  `engine.py` (bounded queue + batched `Predictor.predict_frame`) → `store.py` + `alerts.py` →
+  `api.py` → `app/views/live.py`.
+- `features.py::FEATURE_ORDER` is asserted equal to `Predictor.feature_order` by
+  `tests/test_live_features.py`. A model/preprocessor change must update that test, not the order
+  silently.
+- `src/live/flows.py` stores only fixed-size statistics, never packet payloads. IAT values are
+  microseconds. Zero-duration rates are 0.0, not inf. ICMP is counted but not scored. The flow
+  table is bounded and swept under the engine lock; pcap replay sweeps on packet time.
+- `data/live/` is ignored. SQLite schema is v3 (session/rollup migration, the
+  `live_predictions(is_attack, ts)` index, and `pcap` as a source distinct from live/demo).
+- Ops: `python scripts/live_sensor.py --list-interfaces|--probe|--demo|--pcap|--self-test`.
+  Live capture needs Npcap (Windows) or CAP_NET_RAW/CAP_NET_ADMIN (Linux). Streamlit Cloud cannot
+  capture; it uses demo replay or a remote sensor URL/key from env/`st.secrets`.
+- If Scapy has no libpcap (`conf.use_pcap == False`), `capture.py` compiles the common BPF subset
+  (`tcp`, `udp`, `ip`, `host`, `port`, `and/or/not`) into a userspace predicate. Do not silently
+  capture everything when the expression is unsupported; `FilterParseError` becomes a clear 503.
+- Demo rows live in `app/data/demo_flows.csv` (600 real CICIDS rows, 300/300) and are always
+  `source=demo`; live and demo views are filtered separately. Never present demo rows as live.
+- Commands: `PYTHONPATH=$PWD python -m pytest tests/test_live_*.py -q` (80 tests);
+  `PYTHONPATH=$PWD python scripts/live_sensor.py --demo --self-test 10`.
+- Docs: `docs/REALTIME_ARCHITECTURE.md`, `..._INSTALLATION.md`, `..._FEATURE_COMPATIBILITY.md`,
+  `..._DEPLOYMENT.md`, `..._TROUBLESHOOTING.md`.

@@ -56,7 +56,7 @@ streamlit run app/streamlit_app.py --server.headless true --server.port 8501
 curl -fsS http://127.0.0.1:8501/_stcore/health   # prints: ok
 ```
 
-Then open <http://localhost:8501> and click through all seven pages. If a page raises, the
+Then open <http://localhost:8501> and click through all eight pages. If a page raises, the
 `Exception` element shows the traceback and the terminal prints it too.
 
 ---

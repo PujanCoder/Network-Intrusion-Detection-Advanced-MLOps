@@ -23,6 +23,8 @@ APP_DATA_DIR = ROOT / "app" / "data"
 BEST_MODEL_PATH = MODELS_DIR / "best_model.joblib"
 PREPROCESSOR_PATH = MODELS_DIR / "preprocessor.joblib"
 SAMPLE_FLOWS_PATH = APP_DATA_DIR / "sample_flows.csv"
+DEMO_FLOWS_PATH = APP_DATA_DIR / "demo_flows.csv"
+LIVE_DB_PATH = ROOT / "data" / "live" / "live.db"
 
 TRAINING_RESULTS_PATH = REPORTS_DIR / "training_results.json"
 EVALUATION_RESULTS_PATH = REPORTS_DIR / "model_evaluation" / "evaluation_results.json"
