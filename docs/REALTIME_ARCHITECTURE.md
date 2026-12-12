@@ -13,44 +13,47 @@ the CICIDS2017 78-feature vector, calls the **already committed** model through
 It does **not** inspect payloads, block traffic, modify firewall rules, or claim that a model
 score proves an attack. Detection is passive.
 
-## Two ingestion paths
+## Three ingestion paths
 
 ```text
- existing path (unchanged)                  new packet-level path
- ─────────────────────────                  ─────────────────────────────────────────────
- Zeek conn.log                              NIC / pcap file
-      │                                          │  Scapy AsyncSniffer or PcapReader
-      ▼                                          ▼
- scripts/zeek_forward.py                    src/live/packets.py  (PacketInfo)
-      │  HTTPS + X-API-Key                       │
-      ▼                                          ▼
- src/serving/zeek_predictor.py              src/live/flows.py  (bidirectional FlowRecord)
-      │                                          │
-      ▼                                          ▼
- src/realtime/ + src/serving/soc_store.py   src/live/features.py  (78 CICIDS features)
-      │                                          │
-      ▼                                          ▼
- src.serving.app (FastAPI + React)          src.serving.predictor.Predictor (78 → 68)
+ remote Zeek path (unchanged)              local Zeek path                     packet-level path
+ ───────────────────────────               ─────────────────                   ─────────────────────────────────
+ Zeek conn.log                             Zeek conn.log / other logs          NIC / pcap file
+      │                                          │                                    │  Scapy AsyncSniffer or PcapReader
+      ▼                                          ▼                                    ▼
+ scripts/zeek_forward.py               src/ingestion/zeek/service.py         src/live/packets.py  (PacketInfo)
+      │  HTTPS + X-API-Key                       │ tail + checkpoints                  │
+      ▼                                          ▼                                    ▼
+ src/serving/zeek_predictor.py          src/serving/zeek_store.py             src/live/flows.py  (bidirectional FlowRecord)
+      │                                          │ event + detection atomically        │
+      ▼                                          ▼                                    ▼
+ src/realtime/ + src/serving/soc_store.py   src.serving.app (FastAPI + React)    src/live/features.py  (78 CICIDS features)
+      │                                          │                                    │
+      ▼                                          │                                    ▼
+ src.serving.app (FastAPI + React)                │                              src.serving.predictor.Predictor (78 → 68)
+                                                 │                                    │
+                                                 │                                    ▼
+                                                 │                              src/live/engine.py (bounded queue, batch inference)
+                                                 │                                    │
+                                                 │                ┌───────────────────┴───────────────────┐
+                                                 │                ▼                                       ▼
+                                                 │       src/live/store.py (SQLite)              src/live/alerts.py
+                                                 │                │                                       │
+                                                 │                └───────────────────┬───────────────────┘
+                                                 │                                    ▼
+                                                 │                         src/live/api.py (HTTP + /ws/live)
+                                                 │                                    │
+                                                 │                                    ▼
+                                                 │                         app/views/live.py (Streamlit SOC page)
                                                  │
-                                                 ▼
-                                            src/live/engine.py (bounded queue, batch inference)
-                                                 │
-                             ┌───────────────────┴───────────────────┐
-                             ▼                                       ▼
-                    src/live/store.py (SQLite)              src/live/alerts.py
-                             │                                       │
-                             └───────────────────┬───────────────────┘
-                                                 ▼
-                                      src/live/api.py (HTTP + /ws/live)
-                                                 │
-                                                 ▼
-                              app/views/live.py (Streamlit SOC page)
+                                                 └─ /ws/alerts → React SOC console (Live + Sensors pages)
 ```
 
 ## Module map
 
 | Module | Responsibility |
 |---|---|
+| `src/ingestion/zeek/service.py` | Local Zeek tailer: JSON/TSV parsing, partial writes, rotation/gzip, atomic event+detection writes, WebSocket publisher, live counters. |
 | `src/live/config.py` | Runtime tuning with `NDR_LIVE_*` overrides and safe defaults. |
 | `src/live/packets.py` | Scapy packet → `PacketInfo`; interface discovery; capture probe; BPF safety and a userspace filter fallback when libpcap is absent. |
 | `src/live/flows.py` | Bidirectional flow key, direction inference, packet/byte/IAT/flag statistics, active-idle, subflow, bulk, timeouts, bounded table. |

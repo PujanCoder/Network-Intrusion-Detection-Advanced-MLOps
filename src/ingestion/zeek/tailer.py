@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import gzip
 import os
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator
+from typing import IO, Iterator
 
 from .checkpoints import CheckpointStore
 
@@ -25,6 +27,26 @@ def _file_inode(path: Path) -> str | None:
         return None
 
 
+def _is_gzip(path: Path) -> bool:
+    return path.suffix.lower() == ".gz"
+
+
+@contextmanager
+def _open_binary(path: Path) -> Iterator[IO[bytes]]:
+    """Open a live log or a compressed rotated log.
+
+    ``gzip.GzipFile`` supports ``seek``/``tell`` in decompressed bytes, which is
+    the offset we persist for rotated archives.
+    """
+
+    if _is_gzip(path):
+        with gzip.open(path, "rb") as handle:
+            yield handle
+    else:
+        with path.open("rb") as handle:
+            yield handle
+
+
 class FileTailer:
     def __init__(self, checkpoint_store: CheckpointStore):
         self.checkpoints = checkpoint_store
@@ -41,12 +63,23 @@ class FileTailer:
         offset = 0
         if cp:
             # Rotation/truncation detection: if inode changed or file shrank, restart.
-            if (cp.inode and inode and cp.inode != inode) or st.st_size < cp.offset:
-                offset = 0
-            else:
-                offset = cp.offset
+            # A gzip archive has a compressed file size but a decompressed offset,
+            # so size comparison is only valid for plain logs.
+            rotated = bool(cp.inode and inode and cp.inode != inode)
+            truncated = not _is_gzip(path) and st.st_size < cp.offset
+            # Some filesystems reuse an inode immediately after rename+recreate.
+            # A same-size replacement still changes mtime, so treat that as a
+            # rotation rather than silently skipping the new file.
+            current_mtime_ns = getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))
+            replaced_in_place = bool(
+                not _is_gzip(path)
+                and cp.mtime_ns
+                and current_mtime_ns != cp.mtime_ns
+                and st.st_size <= cp.offset
+            )
+            offset = 0 if rotated or truncated or replaced_in_place else cp.offset
 
-        with path.open("rb") as f:
+        with _open_binary(path) as f:
             f.seek(offset)
             while True:
                 line_start = f.tell()

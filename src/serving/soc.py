@@ -153,6 +153,7 @@ def sensor_payload(state: Any) -> dict[str, Any]:
     for sensor in sensors:
         sensor["is_local_ingestion"] = sensor["sensor_id"] == settings.zeek_sensor_id
     ingestion = ingestion_state(state)
+    local_ingestion = bool(getattr(state, "zeek_service", None))
     registry = getattr(state, "sensor_registry", None)
     diagnostics = {
         "registered": registry.totals() if registry else {"sensors": 0, "heartbeats": 0, "events_sent": 0, "rejected": 0},
@@ -185,9 +186,9 @@ def sensor_payload(state: Any) -> dict[str, Any]:
         "diagnostics": diagnostics,
         "expected": {
             "sensor_id": settings.zeek_sensor_id,
-            "mode": "remote" if not settings.zeek_enabled else "local",
-            "local_ingestion_enabled": bool(settings.zeek_enabled),
-            "log_dir": str(settings.zeek_log_dir),
+            "mode": "local" if local_ingestion else "remote",
+            "local_ingestion_enabled": local_ingestion,
+            "log_dir": str(settings.zeek_conn_log_path or settings.zeek_log_dir),
             "log_types": [t for t in str(settings.zeek_log_types).split(",") if t],
         },
         "counters": totals,

@@ -23,19 +23,39 @@ class Settings(BaseSettings):
 
     # Zeek ingestion (Phase 2+)
     zeek_enabled: bool = Field(
-        default=False, validation_alias=AliasChoices("IDS_ZEEK_ENABLED", "NDR_INGEST_ENABLED", "NDR_ZEEK_ENABLED")
+        default=False,
+        validation_alias=AliasChoices(
+            "IDS_ZEEK_ENABLED", "NDR_INGEST_ENABLED", "NDR_ZEEK_ENABLED", "ZEEK_ENABLED"
+        ),
     )
     zeek_model_path: Path = Field(
         default=Path("models/zeek/zeek_model.joblib"),
-        validation_alias=AliasChoices("IDS_ZEEK_MODEL_PATH", "NDR_ZEEK_MODEL_PATH"),
+        validation_alias=AliasChoices("IDS_ZEEK_MODEL_PATH", "NDR_ZEEK_MODEL_PATH", "ZEEK_MODEL_PATH"),
     )
     zeek_log_dir: Path = Field(
-        default=Path("data/interim/zeek/current"),
-        validation_alias=AliasChoices("IDS_ZEEK_LOG_DIR", "NDR_ZEEK_LOG_DIR"),
+        default=Path("data/zeek_logs"),
+        validation_alias=AliasChoices("IDS_ZEEK_LOG_DIR", "NDR_ZEEK_LOG_DIR", "ZEEK_LOG_DIR"),
     )
-    zeek_poll_interval: float = 1.0
-    zeek_sensor_id: str = "local-sensor"
-    zeek_log_types: str = "conn,dns,http,ssl,files,notice"
+    # Optional exact file path. It takes precedence over zeek_log_dir and is
+    # useful when an operator already knows the active conn.log location.
+    zeek_conn_log_path: Path | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "IDS_ZEEK_CONN_LOG_PATH", "NDR_ZEEK_CONN_LOG_PATH", "ZEEK_CONN_LOG_PATH"
+        ),
+    )
+    zeek_poll_interval: float = Field(
+        default=1.0,
+        validation_alias=AliasChoices("IDS_ZEEK_POLL_INTERVAL", "NDR_ZEEK_POLL_INTERVAL", "ZEEK_POLL_INTERVAL"),
+    )
+    zeek_sensor_id: str = Field(
+        default="local-sensor",
+        validation_alias=AliasChoices("IDS_ZEEK_SENSOR_ID", "NDR_SENSOR_ID", "ZEEK_SENSOR_ID"),
+    )
+    zeek_log_types: str = Field(
+        default="conn,dns,http,ssl,files,notice",
+        validation_alias=AliasChoices("IDS_ZEEK_LOG_TYPES", "NDR_ZEEK_LOG_TYPES", "ZEEK_LOG_TYPES"),
+    )
     zeek_retention_days: int = Field(
         default=14, validation_alias=AliasChoices("IDS_ZEEK_RETENTION_DAYS", "NDR_RETENTION_DAYS")
     )

@@ -47,6 +47,13 @@ def _env_path(name: str, default: Path) -> Path:
     return path if path.is_absolute() else (PROJECT_ROOT / path)
 
 
+def _env_path_any(names: tuple[str, ...], default: Path) -> Path:
+    for name in names:
+        if os.getenv(name):
+            return _env_path(name, default)
+    return _env_path(names[0], default)
+
+
 @dataclass(frozen=True)
 class Settings:
     """Immutable runtime settings."""
@@ -82,9 +89,9 @@ class Settings:
             if origin.strip()
         )
         return cls(
-            zeek_log_dir=_env_path("NDR_ZEEK_LOG_DIR", PROJECT_ROOT / "data" / "zeek_logs"),
+            zeek_log_dir=_env_path_any(("NDR_ZEEK_LOG_DIR", "ZEEK_LOG_DIR", "IDS_ZEEK_LOG_DIR"), PROJECT_ROOT / "data" / "zeek_logs"),
             db_path=_env_path("NDR_DB_PATH", PROJECT_ROOT / "data" / "realtime" / "ndr.db"),
-            model_path=_env_path("NDR_MODEL_PATH", PROJECT_ROOT / "models" / "zeek" / "zeek_model.joblib"),
+            model_path=_env_path_any(("NDR_MODEL_PATH", "ZEEK_MODEL_PATH", "IDS_ZEEK_MODEL_PATH"), PROJECT_ROOT / "models" / "zeek" / "zeek_model.joblib"),
             sensor_id=os.getenv("NDR_SENSOR_ID", "zeek-sensor-01"),
             sensor_mode=os.getenv("NDR_SENSOR_MODE", "live"),
             poll_interval_s=_env_float("NDR_POLL_INTERVAL", 0.5),

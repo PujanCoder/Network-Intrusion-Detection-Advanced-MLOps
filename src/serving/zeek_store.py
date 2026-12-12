@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from contextlib import closing
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any
@@ -90,18 +91,21 @@ class ZeekStore:
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        with self._conn() as c:
-            c.executescript(ZEEK_SCHEMA)
+        connection = self._conn()
+        try:
+            connection.executescript(ZEEK_SCHEMA)
+        finally:
+            connection.close()
 
     def _conn(self) -> sqlite3.Connection:
-        c = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
+        c = sqlite3.connect(self.path, timeout=30, isolation_level=None, check_same_thread=False)
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA journal_mode=WAL")
         return c
 
     def insert_event(self, event: dict[str, Any]) -> bool:
         """Insert event idempotently. Returns True if inserted, False if duplicate."""
-        with self._lock, self._conn() as c:
+        with self._lock, closing(self._conn()) as c:
             cur = c.execute(
                 """
                 INSERT OR IGNORE INTO zeek_events (
@@ -127,9 +131,102 @@ class ZeekStore:
             self._update_status(c, event["sensor_id"], event.get("ts"), event["ingested_at"], inserted=inserted)
             return inserted
 
+    def event_exists(self, event_id: str) -> bool:
+        """Cheap pre-check so a duplicate line is not sent through the model again.
+
+        The unique constraint in :meth:`insert_event_and_detection` remains the
+        authority; this only avoids wasted inference for the common replay case.
+        """
+
+        with self._lock, closing(self._conn()) as c:
+            row = c.execute("SELECT 1 FROM zeek_events WHERE event_id = ? LIMIT 1", (event_id,)).fetchone()
+            return row is not None
+
+    def insert_event_and_detection(self, event: dict[str, Any], prediction: dict[str, Any]) -> tuple[bool, int]:
+        """Atomically persist a new event and its prediction.
+
+        Returns ``(inserted, detection_id)``. A duplicate event is not rescored.
+        The explicit transaction is required because ``_conn`` uses autocommit
+        mode; a reader must never see a stored event with no detection row.
+        """
+
+        connection = self._conn()
+        try:
+            with self._lock:
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    cur = connection.execute(
+                        """
+                        INSERT OR IGNORE INTO zeek_events (
+                            event_id, source, log_type, ts, ingested_at, sensor_id, uid,
+                            src_ip, src_port, dst_ip, dst_port, proto, service, severity,
+                            raw_json, normalized_json, parse_status, parse_errors_json,
+                            source_file, source_offset, source_inode
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            event["event_id"], event.get("source", "zeek"), event["log_type"], event["ts"],
+                            event["ingested_at"], event["sensor_id"], event.get("uid"),
+                            event.get("src_ip"), event.get("src_port"), event.get("dst_ip"), event.get("dst_port"),
+                            event.get("proto"), event.get("service"), event.get("severity"),
+                            json.dumps(event.get("raw", {}), default=str),
+                            json.dumps(event.get("normalized", {}), default=str),
+                            event.get("parse_status", "ok"),
+                            json.dumps(event.get("parse_errors", []), default=str),
+                            event["source_file"], event["source_offset"], event.get("source_inode"),
+                        ),
+                    )
+                    if cur.rowcount <= 0:
+                        connection.rollback()
+                        return False, 0
+                    self._update_status(
+                        connection,
+                        event["sensor_id"],
+                        event.get("ts"),
+                        event["ingested_at"],
+                        inserted=True,
+                    )
+                    detection_id = self._insert_detection_row(connection, event, prediction)
+                    connection.commit()
+                    return True, detection_id
+                except Exception:
+                    connection.rollback()
+                    raise
+        finally:
+            connection.close()
+
+    def _insert_detection_row(
+        self,
+        connection: sqlite3.Connection,
+        event: dict[str, Any],
+        prediction: dict[str, Any],
+    ) -> int:
+        now = datetime.now(timezone.utc).isoformat()
+        cur = connection.execute(
+            """
+            INSERT INTO zeek_detections (
+                event_id, ts, log_type, sensor_id, src_ip, src_port, dst_ip, dst_port, proto, service,
+                label, is_attack, confidence, probabilities_json, status, reason, model_schema_version, raw_event_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                event.get("event_id"), event.get("ts"), event.get("log_type"), event.get("sensor_id"),
+                event.get("src_ip"), event.get("src_port"), event.get("dst_ip"), event.get("dst_port"),
+                event.get("proto"), event.get("service"),
+                prediction.get("label", "UNCLASSIFIED"), int(bool(prediction.get("is_attack", False))),
+                prediction.get("confidence"),
+                json.dumps(prediction.get("probabilities"), default=str) if prediction.get("probabilities") is not None else None,
+                prediction.get("status", "unknown"), prediction.get("reason"),
+                prediction.get("schema_version"),
+                json.dumps(event, default=str),
+                now,
+            ),
+        )
+        return int(cur.lastrowid or 0)
+
     def insert_dead_letter(self, *, sensor_id: str, source_file: str, source_offset: int, source_inode: str | None, error: str, raw_line: str) -> None:
         now = datetime.now(timezone.utc).isoformat()
-        with self._lock, self._conn() as c:
+        with self._lock, closing(self._conn()) as c:
             c.execute(
                 """
                 INSERT INTO zeek_dead_letters (sensor_id, source_file, source_offset, source_inode, error, raw_line, created_at)
@@ -176,7 +273,7 @@ class ZeekStore:
         # id_rowid not present; use rowid
         q = q.replace("id_rowid", "rowid")
         params.append(limit)
-        with self._conn() as c:
+        with closing(self._conn()) as c:
             rows = [dict(r) for r in c.execute(q, tuple(params)).fetchall()]
         for r in rows:
             r["raw"] = json.loads(r.pop("raw_json", "{}"))
@@ -185,7 +282,7 @@ class ZeekStore:
         return rows
 
     def status(self, sensor_id: str | None = None) -> dict[str, Any] | list[dict[str, Any]]:
-        with self._conn() as c:
+        with closing(self._conn()) as c:
             if sensor_id:
                 row = c.execute("SELECT * FROM zeek_ingestion_status WHERE sensor_id=?", (sensor_id,)).fetchone()
                 return dict(row) if row else {}
@@ -194,7 +291,7 @@ class ZeekStore:
 
     def insert_detection(self, event: dict[str, Any], prediction: dict[str, Any]) -> int:
         now = datetime.now(timezone.utc).isoformat()
-        with self._lock, self._conn() as c:
+        with self._lock, closing(self._conn()) as c:
             cur = c.execute(
                 """
                 INSERT INTO zeek_detections (
@@ -224,7 +321,7 @@ class ZeekStore:
             q += " WHERE is_attack = 1"
         q += " ORDER BY id DESC LIMIT ?"
         params.append(limit)
-        with self._conn() as c:
+        with closing(self._conn()) as c:
             rows = [dict(r) for r in c.execute(q, tuple(params)).fetchall()]
         for r in rows:
             r["probabilities"] = json.loads(r.pop("probabilities_json") or "null")
@@ -232,7 +329,7 @@ class ZeekStore:
         return rows
 
     def counts(self) -> dict[str, int]:
-        with self._conn() as c:
+        with closing(self._conn()) as c:
             total = c.execute("SELECT COUNT(*) c FROM zeek_events").fetchone()["c"]
             by_type_rows = c.execute("SELECT log_type, COUNT(*) c FROM zeek_events GROUP BY log_type").fetchall()
             dead = c.execute("SELECT COUNT(*) c FROM zeek_dead_letters").fetchone()["c"]
@@ -252,7 +349,7 @@ class ZeekStore:
         if retention_days <= 0:
             return 0
         cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
-        with self._lock, self._conn() as c:
+        with self._lock, closing(self._conn()) as c:
             cur = c.execute("DELETE FROM zeek_events WHERE ingested_at < ?", (cutoff,))
             cur2 = c.execute("DELETE FROM zeek_dead_letters WHERE created_at < ?", (cutoff,))
             return (cur.rowcount or 0) + (cur2.rowcount or 0)

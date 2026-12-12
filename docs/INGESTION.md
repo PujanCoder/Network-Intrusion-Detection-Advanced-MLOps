@@ -1,13 +1,39 @@
-# Zeek Ingestion Runbook (remote sensor → hosted platform)
+# Zeek Ingestion Runbook (local sensor or remote sensor → platform)
 
 This is the operational guide for getting **real network events** into the
-deployed platform. Read the symptom table first if something is already broken.
+platform. Read the symptom table first if something is already broken.
 
-## Why a sensor agent is needed
+## Two supported modes
 
-The hosted service (Render, or any container you deploy) runs the FastAPI API,
-the dashboard and the models. It has **no access to your network** and no Zeek
-process, so the logs have to come from where traffic is captured.
+**Mode A — local platform + local Zeek (no forwarding).** Run the platform on
+the same machine as Zeek and point it at the live log directory. The platform
+tails the logs itself, scores each record, stores it in SQLite and broadcasts
+it over the existing WebSocket:
+
+```
+Zeek ──conn.log / dns.log / ...──► src.ingestion.zeek.service
+        └─► normalise ─► SQLite ─► Zeek model ─► WebSocket ─► dashboard
+```
+
+This is the mode to use for a private home/lab network. Nothing leaves the
+machine. Start it with:
+
+```bash
+export NDR_API_KEY=...                 # required for dashboard login
+export ZEEK_LOG_DIR=/opt/zeek/logs/current
+export NDR_INGEST_ENABLED=true         # explicit local opt-in
+python -m uvicorn src.serving.app:app --host 127.0.0.1 --port 8000
+```
+
+`ZEEK_CONN_LOG_PATH` can point at one exact file instead of a directory. The
+tailer accepts JSON and TSV, handles partial writes, rotation (including
+gzip archives) and restart offsets. If `ZEEK_LOG_DIR` is set and
+`NDR_INGEST_ENABLED` is not explicitly false, the local tailer starts
+automatically. Hosted deployments must keep `NDR_INGEST_ENABLED=false`.
+
+**Mode B — remote sensor → hosted platform.** The hosted service (Render, or
+any container you deploy) has **no access to your network** and no Zeek
+process, so a small agent on the capture host posts the logs over HTTPS.
 
 ```
 Zeek (sensor host) ──conn.log (JSON)──► scripts/zeek_forward.py ──HTTPS──►
@@ -146,7 +172,7 @@ That endpoint returns measurements, not assumptions:
 | GET | `/api/v1/sensors` | session cookie | What the Network sensors page reads |
 
 The old prototype path `POST /api/ingest/zeek` **no longer exists**; agents and
-scripts that still use it get a 404 and deliver nothing.
+scripts that still use it get `410 endpoint_moved` with the replacement calls.
 
 Authentication is a dependency, so it runs **before** body validation:
 an unauthenticated request gets `401 invalid_api_key` even if the payload is
@@ -157,6 +183,10 @@ failures" and in the hosting log (`auth rejected: ...`).
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| Local dashboard stays empty, `zeek_ingestion.running=false` | No `ZEEK_LOG_DIR`/`ZEEK_CONN_LOG_PATH`, or `NDR_INGEST_ENABLED=false` | Restart the app with `ZEEK_LOG_DIR` set and `NDR_INGEST_ENABLED=true` |
+| Local tailer running but `log_file_count=0` | Zeek writes somewhere else, or uses non-JSON names | Point `ZEEK_LOG_DIR` at the live log directory; verify with `ls "$ZEEK_LOG_DIR"/conn*.log*` |
+| Local tailer reads the file but `inserted=0` | Checkpoint is already at EOF, or records are duplicates | Check `duplicates_skipped`; rotate/replace the log or delete the checkpoint row intentionally |
+| `parser` says `json+tsv` but records are dead-lettered | Mixed/partial write or a non-Zeek line | Check `/api/v1/zeek/status` → `ingestion.recent_errors`; the raw line is stored in dead letters |
 | Dashboard: "No sensor has ever contacted this deployment" | No agent has heartbeated | Start the agent (step 4); run `--self-test` first |
 | Sensor shows `degraded` forever | Agent alive, no records sent | Check Zeek writes JSON, `--log-dir` points at the *live* logs, and `--log-types` includes `conn` |
 | Agent exits with `401 invalid_api_key` | Key mismatch | Compare `NDR_API_KEY` in Render with the agent's environment |

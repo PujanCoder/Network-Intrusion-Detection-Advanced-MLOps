@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -71,7 +72,7 @@ class SensorRegistry:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        with self._conn() as conn:
+        with closing(self._conn()) as conn:
             conn.executescript(SENSOR_SCHEMA)
 
     def _conn(self) -> sqlite3.Connection:
@@ -99,7 +100,7 @@ class SensorRegistry:
         else:
             log_paths_json = None
 
-        with self._lock, self._conn() as conn:
+        with self._lock, closing(self._conn()) as conn:
             conn.execute(
                 """
                 INSERT INTO zeek_sensors (
@@ -135,7 +136,7 @@ class SensorRegistry:
         """Every accepted batch also counts as a sign of life, even without a heartbeat."""
 
         now = _now()
-        with self._lock, self._conn() as conn:
+        with self._lock, closing(self._conn()) as conn:
             conn.execute(
                 """
                 INSERT INTO zeek_sensors (
@@ -152,7 +153,7 @@ class SensorRegistry:
 
     def record_error(self, *, sensor_id: str, error: str) -> None:
         now = _now()
-        with self._lock, self._conn() as conn:
+        with self._lock, closing(self._conn()) as conn:
             conn.execute(
                 """
                 INSERT INTO zeek_sensors (sensor_id, first_seen_at, last_error, last_error_at, updated_at)
@@ -180,7 +181,7 @@ class SensorRegistry:
         errors: list[dict[str, Any]],
     ) -> None:
         sample = json.dumps(errors[:5], default=str) if errors else None
-        with self._lock, self._conn() as conn:
+        with self._lock, closing(self._conn()) as conn:
             conn.execute(
                 """
                 INSERT INTO zeek_ingest_batches (
@@ -198,12 +199,12 @@ class SensorRegistry:
     # ------------------------------------------------------------------- reads
 
     def get(self, sensor_id: str) -> dict[str, Any] | None:
-        with self._conn() as conn:
+        with closing(self._conn()) as conn:
             row = conn.execute("SELECT * FROM zeek_sensors WHERE sensor_id=?", (sensor_id,)).fetchone()
         return _decode(row) if row else None
 
     def list(self) -> list[dict[str, Any]]:
-        with self._conn() as conn:
+        with closing(self._conn()) as conn:
             rows = conn.execute("SELECT * FROM zeek_sensors ORDER BY updated_at DESC").fetchall()
         return [_decode(row) for row in rows]
 
@@ -215,7 +216,7 @@ class SensorRegistry:
             params.append(sensor_id)
         query += " ORDER BY id DESC LIMIT ?"
         params.append(max(1, min(200, limit)))
-        with self._conn() as conn:
+        with closing(self._conn()) as conn:
             rows = conn.execute(query, tuple(params)).fetchall()
         out = []
         for row in rows:
@@ -230,7 +231,7 @@ class SensorRegistry:
         return out
 
     def totals(self) -> dict[str, int]:
-        with self._conn() as conn:
+        with closing(self._conn()) as conn:
             row = conn.execute(
                 """
                 SELECT COUNT(*) AS sensors,

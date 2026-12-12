@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,8 +37,11 @@ class CheckpointStore:
     def __init__(self, db_path: Path):
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with self._conn() as c:
-            c.execute(CHECKPOINT_SCHEMA)
+        connection = self._conn()
+        try:
+            connection.execute(CHECKPOINT_SCHEMA)
+        finally:
+            connection.close()
 
     def _conn(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.db_path, isolation_level=None, check_same_thread=False)
@@ -46,7 +50,7 @@ class CheckpointStore:
         return c
 
     def get(self, source_file: str) -> Checkpoint | None:
-        with self._conn() as c:
+        with closing(self._conn()) as c:
             row = c.execute(
                 "SELECT * FROM zeek_ingestion_checkpoints WHERE source_file=?",
                 (source_file,),
@@ -67,7 +71,7 @@ class CheckpointStore:
         status: str = "ok",
     ) -> None:
         updated_at = datetime.now(timezone.utc).isoformat()
-        with self._conn() as c:
+        with closing(self._conn()) as c:
             c.execute(
                 """
                 INSERT INTO zeek_ingestion_checkpoints

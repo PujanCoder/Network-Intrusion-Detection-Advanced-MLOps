@@ -55,12 +55,18 @@ def ingestion_state(state: Any) -> dict[str, Any]:
     if service is not None:
         return service.status()
     log_dir = Path(settings.zeek_log_dir)
+    files = (
+        list(log_dir.glob("conn*.log*")) + list(log_dir.glob("dns*.log*"))
+        if log_dir.exists()
+        else []
+    )
     return {
         "enabled": bool(settings.zeek_enabled),
         "running": False,
         "log_dir": str(log_dir),
+        "conn_log_path": str(settings.zeek_conn_log_path) if settings.zeek_conn_log_path else None,
         "log_dir_exists": log_dir.exists(),
-        "log_file_count": len(list(log_dir.glob("*.log"))) if log_dir.exists() else 0,
+        "log_file_count": len(files),
         "sensor_id": settings.zeek_sensor_id,
         "log_types": [t for t in str(settings.zeek_log_types).split(",") if t],
         "poll_interval_s": settings.zeek_poll_interval,

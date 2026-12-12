@@ -32,6 +32,33 @@ The sensor process owns:
 It writes only after a flow is complete. On `Ctrl+C` it stops the source, drains the queue, flushes
 the flow table, marks the session stopped and closes SQLite.
 
+### Mode A2 — Zeek local ingestion in the same app
+
+If Zeek is already capturing on the host, the serving app can tail its logs
+directly; no separate sensor process or forwarding agent is needed:
+
+```bash
+export NDR_API_KEY=...
+export ZEEK_LOG_DIR=/opt/zeek/logs/current
+export NDR_INGEST_ENABLED=true
+PYTHONPATH=$PWD python -m uvicorn src.serving.app:app --host 127.0.0.1 --port 8000
+```
+
+```powershell
+$env:NDR_API_KEY = "..."
+$env:ZEEK_LOG_DIR = "C:\Program Files\Zeek\logs\current"
+$env:NDR_INGEST_ENABLED = "true"
+$env:PYTHONPATH = (Get-Location).Path
+python -m uvicorn src.serving.app:app --host 127.0.0.1 --port 8000
+```
+
+Use `ZEEK_CONN_LOG_PATH` to target one exact file. The app accepts JSON or
+TSV, starts at the last committed byte offset, ignores partial lines, and
+handles rotation plus gzip archives. It stores the event and its prediction in
+one transaction, then broadcasts to `/ws/alerts`. Hosted deployments must keep
+`NDR_INGEST_ENABLED=false`; `ZEEK_LOG_DIR` alone is enough to auto-start a
+local tailer only when the explicit opt-in is not false.
+
 ### API authentication
 
 All data and control endpoints require `X-API-Key: <NDR_API_KEY>`. Health is public:
@@ -187,6 +214,8 @@ libpcap, real loopback capture under root) with the committed RandomForest:
 | Measurement | Result | Method |
 |---|---|---|
 | Real capture on `lo` | 288 packets parsed, 12 TCP flows, 12 BENIGN predictions, 0 parse errors | `LiveEngine.start_capture("lo", "tcp port 18080")` + local HTTP requests |
+| Local Zeek ingestion (real capture) | 187 events, 171 scored, 16 unclassified, 0 dead letters, 0 errors | Zeek 9.0.2 on `eth0` in this container, serving app tailing its JSON logs |
+| Local Zeek ingestion (benchmark) | 300 records in 4.26 s (~70.5 records/s), 300 scored, 0 errors, ~203 MB RSS | `ZeekIngestionService.ingest_once()` against a temp JSON `conn.log`; includes model inference and SQLite writes |
 | Model time per flow | ~6.6 ms average in the loopback run | `summary.avg_latency_ms` after capture |
 | Demo benchmark | 117 flows in 1.49 s (~78 flows/s), 0 errors, 0 drops | `python scripts/live_benchmark.py --rows 100 --batch-size 32` |
 | Batch model latency | ~3.9 ms/flow mean at batch 32 (max 103 ms first-call warm-up) | `latency.mean_ms` |
