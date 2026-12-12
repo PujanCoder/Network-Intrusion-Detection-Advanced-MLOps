@@ -25,7 +25,7 @@ network you want to monitor and pushes records to that service over HTTPS.
 
 | Component | Where | Notes |
 | --- | --- | --- |
-| FastAPI API + WebSocket | Render web service | `src.api.app:app`, honours `$PORT` |
+| FastAPI API + WebSocket | Render web service | `src.serving.app:app`, honours `$PORT` |
 | React dashboard | Same service | Built in the Docker image, served from `/` |
 | SQLite database | `/var/data/ndr.db` | Requires a persistent disk (paid plan) |
 | Live Zeek model | Image | `models/zeek/zeek_model.joblib` is committed (947 KB) |

@@ -14,6 +14,10 @@ curl http://127.0.0.1:8010/api/v1/live/health
 
 | Symptom | Likely cause | Check / fix |
 |---|---|---|
+| Local Zeek mode shows no events | App started before `ZEEK_LOG_DIR` was set, or `NDR_INGEST_ENABLED=false`. | Restart with `ZEEK_LOG_DIR` and `NDR_INGEST_ENABLED=true`; check `/api/v1/health` → `components.zeek_ingestion.running`. |
+| `zeek_ingestion.log_file_count=0` | Wrong directory or Zeek writes TSV with unexpected names. | `ls "$ZEEK_LOG_DIR"/conn*.log*`; set `ZEEK_CONN_LOG_PATH` to the exact file if needed. |
+| `inserted=0` but `log_file_count>0` | Checkpoint is already at EOF or records are duplicates. | Check `duplicates_skipped`; rotate the file or delete the checkpoint row intentionally. |
+| `dead_letters` grows | Partial write, mixed formats, or a non-Zeek line. | Read `ingestion.recent_errors` and the dead-letter rows; the tailer retries the file on the next poll. |
 | `permission denied opening <iface>` | Linux lacks CAP_NET_RAW, or Windows Npcap is admin-only. | `sudo setcap cap_net_raw,cap_net_admin=eip "$(readlink -f .venv/bin/python)"` or run the sensor with `sudo`. On Windows, install Npcap without the admin-only restriction or run the sensor as Administrator. |
 | `scapy is not installed` | Sensor dependencies not installed. | `python -m pip install -r requirements-pipeline.txt` (includes `scapy==2.6.1`). |
 | `interface '...' is not present` | Wrong Scapy name (Windows GUID) or interface down. | Copy the exact `name` from `--list-interfaces`; bring the interface up on Linux. |

@@ -112,18 +112,26 @@ def _predict(event: dict[str, Any], sensor_id: str) -> dict[str, Any]:
         }
 
 
-def _score(state: Any, event: dict[str, Any], *, sensor_id: str) -> dict[str, Any]:
-    """Score one stored event, persist the detection row and push it to dashboards.
+def _score_and_store(
+    state: Any, event: dict[str, Any], *, sensor_id: str
+) -> tuple[bool, dict[str, Any], int]:
+    """Atomically store a new event + detection, then broadcast it.
 
     A scoring exception is contained: the event is still recorded as UNCLASSIFIED
     with the failure as its reason, so a broken model shows up in the UI instead
-    of silently dropping traffic.
+    of silently dropping traffic. Duplicate events return ``(False, ...)`` and are
+    never rescored or rebroadcast.
     """
 
+    exists = getattr(state.zeek_store, "event_exists", None)
+    if callable(exists) and exists(event["event_id"]):
+        return False, {}, 0
+
     prediction = _predict(event, sensor_id)
-    det_id = state.zeek_store.insert_detection(event, prediction)
-    broadcast_detection(state, "zeek", det_id)
-    return prediction
+    inserted, det_id = state.zeek_store.insert_event_and_detection(event, prediction)
+    if inserted and det_id:
+        broadcast_detection(state, "zeek", det_id)
+    return inserted, prediction, det_id
 
 
 def _tally(counts: dict[str, int], prediction: dict[str, Any]) -> None:
@@ -273,10 +281,12 @@ def sensor_registry_list(request: Request):
 def ingest_dir(body: IngestDirRequest, request: Request):
     """Ingest Zeek JSON logs from a directory once. Restricted to configured allowed roots."""
 
-    settings = request.app.state.settings
+    state = request.app.state
+    settings = state.settings
     requested = Path(body.log_dir).resolve()
     allowed_roots = [
         Path(settings.zeek_log_dir).resolve(),
+        Path(settings.zeek_conn_log_path).resolve().parent if settings.zeek_conn_log_path else Path(settings.zeek_log_dir).resolve(),
         Path(settings.zeek_run_dir).resolve(),
         Path(settings.zeek_pcap_dir).resolve(),
         Path("data/interim/zeek").resolve(),
@@ -287,13 +297,21 @@ def ingest_dir(body: IngestDirRequest, request: Request):
     if not requested.exists() or not requested.is_dir():
         raise HTTPException(status_code=404, detail="log_dir not found")
 
-    svc = ZeekIngestionService(
-        db_path=settings.db_path,
-        log_dir=requested,
-        sensor_id=body.sensor_id or settings.zeek_sensor_id,
-        log_types=settings.zeek_log_types,
-    )
-    counts = svc.ingest_once()
+    service = getattr(state, "zeek_service", None)
+    if service is not None and Path(service.log_dir).resolve() == requested:
+        # Reuse the running tailer so its checkpoints, counters, registry and
+        # WebSocket publisher stay consistent with the background poll.
+        counts = service.ingest_once()
+    else:
+        svc = ZeekIngestionService(
+            db_path=settings.db_path,
+            log_dir=requested,
+            sensor_id=body.sensor_id or settings.zeek_sensor_id,
+            log_types=settings.zeek_log_types,
+            publisher=lambda det_id: broadcast_detection(state, "zeek", det_id),
+            registry=getattr(state, "sensor_registry", None),
+        )
+        counts = svc.ingest_once()
     return {"status": "ok", "log_dir": str(requested), "counts": counts}
 
 
@@ -331,9 +349,10 @@ def ingest_events(batch: ZeekEventBatch, request: Request):
             continue
 
         try:
-            if store.insert_event(event):
+            inserted, prediction, _ = _score_and_store(state, event, sensor_id=sensor_id)
+            if inserted:
                 counts["inserted"] += 1
-                _tally(counts, _score(state, event, sensor_id=sensor_id))
+                _tally(counts, prediction)
             else:
                 counts["duplicate"] += 1
         except Exception as exc:  # noqa: BLE001 - per-record isolation
@@ -417,9 +436,10 @@ def ingest_records(batch: ZeekRecordsBatch, request: Request):
             continue
 
         try:
-            if store.insert_event(event):
+            inserted, prediction, _ = _score_and_store(state, event, sensor_id=sensor_id)
+            if inserted:
                 counts["inserted"] += 1
-                _tally(counts, _score(state, event, sensor_id=sensor_id))
+                _tally(counts, prediction)
             else:
                 counts["duplicate"] += 1
         except Exception as exc:  # noqa: BLE001 - per-record isolation

@@ -20,6 +20,12 @@ Browser ──HTTPS──> FastAPI (src.serving.app)
 It is no longer what the hosted service runs, and the dashboard no longer talks to
 it: the bundle in `frontend/dist` is built against `/api/v1/*`.
 
+The same serving app can run on a local machine next to Zeek and tail its logs
+directly (`ZEEK_LOG_DIR` + `NDR_INGEST_ENABLED=true`). Render has no local Zeek
+process, so its blueprint keeps `NDR_INGEST_ENABLED=false` and receives records
+from `scripts/zeek_forward.py`; never point a hosted deployment at a local path
+or enable the tailer there.
+
 ## Render configuration
 
 The live service (`network-intrusion-detection-advanced.onrender.com`) is a

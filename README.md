@@ -139,9 +139,21 @@ events; an idle sensor says "No new network events received."
   app/streamlit_app.py            src/serving/app.py (FastAPI)
   Streamlit console               React SOC console + /api/v1 + /ws/alerts
   (public demo)                            ▲
-                                           │ HTTPS push
-                                  scripts/zeek_forward.py ──► Zeek sensor
+                          ┌────────────────┴────────────────┐
+                          │ HTTPS push                     │ local files
+              scripts/zeek_forward.py ──► Zeek sensor   Zeek logs on this host
+                                                          │
+                                              src.ingestion.zeek.service
+                                              (tail → score → store → WS)
 ```
+
+The serving app has two supported ingestion modes. In **local Zeek mode** the
+app tails `conn.log` (JSON or TSV), scores each record with
+`src/serving/zeek_predictor.py`, stores it atomically and broadcasts it over
+`/ws/alerts`. In **remote sensor mode** a capture host runs
+`scripts/zeek_forward.py` and pushes records with `X-API-Key`. Hosted
+deployments keep `NDR_INGEST_ENABLED=false`; local deployments set
+`ZEEK_LOG_DIR` and opt in.
 
 The Streamlit console imports `src.serving.predictor` directly — the same module the production
 API uses — so there is exactly one implementation of the feature ordering, the `±inf` handling,
@@ -246,7 +258,7 @@ dvc.yaml   ──┘                              │
                                             ├─► MLflow (local sqlite:///mlflow.db, or DagsHub)
                                             └─► git commit (models, reports)
 
-GitHub Actions: pytest (347 tests) · compile · ruff · docker build · Streamlit app job
+GitHub Actions: pytest (355 tests) · compile · ruff · docker build · Streamlit app job
 ```
 
 * **DVC** (`dvc.yaml`, `dvc.lock`) owns the batch pipeline: `ml_pipeline` and
@@ -299,7 +311,7 @@ NDR_API_KEY=dev-key PYTHONPATH=$PWD python -m uvicorn src.serving.app:app --host
 
 | Suite | Command | Result |
 |---|---|---|
-| Everything | `python -m pytest tests/ -q` | **347 passed, 1 skipped** (the skip needs the `dvc` binary) |
+| Everything | `python -m pytest tests/ -q` | **355 passed, 1 skipped** (the skip needs the `dvc` binary) |
 | Streamlit console | `python -m pytest tests/test_streamlit_app.py -q` | **43 passed** |
 | Compile | `python -m compileall -q src app tests scripts train.py sensor.py` | clean |
 | Lint (errors only) | `python -m ruff check --select E9,F63,F7,F82 src tests app scripts` | clean |
@@ -349,7 +361,7 @@ models/                 best_model.joblib, preprocessor.joblib, zeek/ (committed
 reports/                evaluation, comparison, dataset profile, drift report, model card
 scripts/                fetch_models.py, live_sensor.py, live_benchmark.py, zeek_forward.py,
                         zeek_live.sh, replay_zeek_holdout.py
-tests/                  347 tests (pipeline contract, API, realtime, live sensor, Streamlit)
+tests/                  355 tests (pipeline contract, API, realtime, live sensor, Streamlit)
 docs/                   architecture, deployment and ingestion runbooks
 .streamlit/config.toml  dark theme + upload limits
 requirements.txt        app runtime (Streamlit Cloud)
@@ -365,13 +377,14 @@ The Zeek-driven platform that predates the Streamlit console still works and is 
 | Capability | State |
 |---|---|
 | Zeek `conn.log` ingestion (TSV and JSON), incremental with rotation handling | Implemented, tested |
+| Local tailer in the serving app (`ZEEK_LOG_DIR`/`ZEEK_CONN_LOG_PATH`) | Implemented, tested, run against real Zeek 9.0.2 `conn.log` |
 | SQLite persistence with duplicate protection and dead letters | Implemented, tested |
 | 23-feature extractor shared by training and inference | Implemented, tested |
 | 10 rule-based behavioural detectors | Implemented, tested |
 | FastAPI REST + WebSocket API, `X-API-Key` auth, sensor heartbeat | Implemented, tested, run end-to-end |
 | React SOC console (8 pages, cookie-authenticated live updates) | Built, run in a browser |
 | Authenticated remote ingestion (`POST /api/v1/zeek/ingest/records`) | Implemented, tested, run end-to-end |
-| Live Zeek capture on a real interface | **Not verified here** (no Zeek in this container) |
+| Live Zeek capture on a real interface | Verified with Zeek 9.0.2 on this container's `eth0`; install Zeek on your sensor host for your own traffic |
 
 Key endpoints: `/api/v1/health`, `/api/v1/zeek/ingest/records`, `/api/v1/zeek/sensors/heartbeat`,
 `/api/v1/zeek/ingest/status`, `/ws/alerts`. The legacy `POST /api/ingest/zeek` answers **410
@@ -380,6 +393,44 @@ Key endpoints: `/api/v1/health`, `/api/v1/zeek/ingest/records`, `/api/v1/zeek/se
 Sensor runbook (heartbeats, byte offsets, rotation, `--self-test`):
 [`docs/INGESTION.md`](docs/INGESTION.md). The previous, NDR-first README is archived at
 [`docs/README_NDR_PLATFORM.md`](docs/README_NDR_PLATFORM.md).
+
+### Local Zeek mode — no forwarding process
+
+Run the platform and Zeek on the same host. `ZEEK_LOG_DIR` is an explicit local
+opt-in; hosted deployments must keep `NDR_INGEST_ENABLED=false`.
+
+Linux/macOS:
+
+```bash
+export NDR_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+export ZEEK_LOG_DIR=/opt/zeek/logs/current
+export NDR_INGEST_ENABLED=true
+PYTHONPATH=$PWD python -m uvicorn src.serving.app:app --host 127.0.0.1 --port 8000
+```
+
+Windows PowerShell:
+
+```powershell
+$env:NDR_API_KEY = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 48 | % {[char]$_})
+$env:ZEEK_LOG_DIR = "C:\Program Files\Zeek\logs\current"
+$env:NDR_INGEST_ENABLED = "true"
+$env:PYTHONPATH = (Get-Location).Path
+python -m uvicorn src.serving.app:app --host 127.0.0.1 --port 8000
+```
+
+Then open `http://127.0.0.1:8000`, sign in with `NDR_API_KEY`, and use
+`/#/live` and `/#/sensors`. The API exposes the same state:
+
+```bash
+curl -s -H "X-API-Key: $NDR_API_KEY" http://127.0.0.1:8000/api/v1/zeek/status | jq
+curl -s -H "X-API-Key: $NDR_API_KEY" http://127.0.0.1:8000/api/v1/sensors | jq
+```
+
+`src.ingestion.zeek.service` reads JSON and TSV, persists a byte offset per
+inode, survives partial writes and handles rotation plus gzip archives. Each
+new `conn` record is normalised, scored by `src/serving/zeek_predictor.py`, and
+stored with its detection in one SQLite transaction before the WebSocket
+broadcast.
 
 ---
 
@@ -474,7 +525,10 @@ The NDR service takes environment variables only (see `src/realtime/config.py` a
 `NDR_SENSOR_MODE`, `NDR_POLL_INTERVAL`, `NDR_INGEST_ENABLED`, `NDR_CORS_ORIGINS`,
 `NDR_RETENTION_DAYS`, `NDR_FRONTEND_DIST`, `NDR_METRICS_WINDOW`, `NDR_WS_METRICS_INTERVAL`,
 `NDR_MAX_WS_CLIENTS`, `NDR_API_HOST`, `NDR_API_PORT` (or `PORT`), `NDR_API_KEY`,
-`NDR_INGEST_MAX_BATCH`. `IDS_*` names are accepted as aliases.
+`NDR_INGEST_MAX_BATCH`. `IDS_*` names are accepted as aliases. Local Zeek mode
+additionally accepts `ZEEK_LOG_DIR`, `ZEEK_CONN_LOG_PATH`, `ZEEK_LOG_TYPES`,
+`ZEEK_SENSOR_ID` and `ZEEK_POLL_INTERVAL`; `ZEEK_LOG_DIR` plus
+`NDR_INGEST_ENABLED=true` is the explicit local opt-in.
 
 `NDR_API_KEY` is the only secret. Without it the data endpoints fail closed (`503
 auth_not_configured`); with it, machines send `X-API-Key` and browsers exchange it once for an
@@ -495,6 +549,9 @@ The packet sensor adds `NDR_LIVE_*` tuning variables (`DB_PATH`, `INTERFACE`, `F
   scores do not transfer to unseen traffic (the Zeek model scores 0.00 recall on an unseen-dataset
   probe).
 * **Flow metadata only.** No payload inspection, no TLS inspection, no host telemetry.
+* **Local Zeek mode needs Zeek.** It tails Zeek's JSON/TSV logs; it does not capture packets itself.
+  On Windows run Zeek in WSL2, a Linux VM, or a dedicated Linux host. The packet-level sensor is the
+  no-Zeek alternative and needs Npcap on Windows.
 * **Artefact/runtime version skew.** The committed artefacts were pickled with scikit-learn 1.8.0
   and load under the pinned 1.9.1, which emits an `InconsistentVersionWarning`. Predictions are
   verified against labelled rows in the test suite; `dvc repro` regenerates the artefacts with the

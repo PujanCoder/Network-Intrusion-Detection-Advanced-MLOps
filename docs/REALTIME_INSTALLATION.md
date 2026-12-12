@@ -49,6 +49,37 @@ python -c "from src.serving.predictor import load_predictor; p,e=load_predictor(
 Expected classes: `['BENIGN', 'DDoS']`. The `InconsistentVersionWarning` from scikit-learn is
 cosmetic: the artefacts were pickled with 1.8.0 and load under 1.9.1; tests assert real predictions.
 
+### 1.1 Local Zeek ingestion (recommended when Zeek is already running)
+
+This path needs no Scapy and no Npcap: Zeek does the capture and the serving
+app tails its logs. It is the simplest private deployment.
+
+Linux:
+
+```bash
+export NDR_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+export ZEEK_LOG_DIR=/opt/zeek/logs/current
+export NDR_INGEST_ENABLED=true
+PYTHONPATH=$PWD python -m uvicorn src.serving.app:app --host 127.0.0.1 --port 8000
+```
+
+Windows PowerShell (run Zeek in WSL2, a Linux VM, or a dedicated Linux box;
+native Windows Zeek builds are not the supported path):
+
+```powershell
+$env:NDR_API_KEY = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 48 | % {[char]$_})
+$env:ZEEK_LOG_DIR = "\\wsl$\Ubuntu\opt\zeek\logs\current"
+$env:NDR_INGEST_ENABLED = "true"
+$env:PYTHONPATH = (Get-Location).Path
+python -m uvicorn src.serving.app:app --host 127.0.0.1 --port 8000
+```
+
+If Zeek writes one exact file, set `ZEEK_CONN_LOG_PATH` instead. The tailer
+supports JSON and TSV, partial lines, rotation and gzip archives, and resumes
+from a committed byte offset. Do not point it at a directory that contains
+unrelated files; only `conn`, `dns`, `http`, `ssl`/`tls`, `files` and `notice`
+names are selected.
+
 ---
 
 ## 2. Windows

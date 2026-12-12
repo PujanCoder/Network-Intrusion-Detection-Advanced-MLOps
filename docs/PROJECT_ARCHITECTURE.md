@@ -272,7 +272,7 @@ Network-Intrusion-Detection-Advanced-MLOps/
 │   ├── run_api.sh                 uvicorn + built dashboard
 │   ├── zeek_live.sh               Zeek on an interface → data/zeek_logs/conn.log
 │   └── replay_zeek_holdout.py     replay held-out flows into conn.log
-├── tests/                         347 tests (pipeline, API, WebSocket, live sensor, Streamlit app)
+├── tests/                         355 tests (pipeline, API, WebSocket, live sensor, Streamlit app)
 ├── DEPLOYMENT.md                  public demo deployment guide (Streamlit Cloud)
 ├── DEPLOYMENT_AUDIT.md            audit of artefacts, dependencies, security
 ├── docs/PROJECT_ARCHITECTURE.md   this file

@@ -16,7 +16,7 @@ Repository notes for automated agents and contributors.
 ## Commands
 
 ```bash
-# full suite (347 passed, 1 skipped)
+# full suite (355 passed, 1 skipped)
 PYTHONPATH=$PWD python -m pytest tests/ -q
 
 # Streamlit demo console (43 tests) and the app-only environment
@@ -53,8 +53,13 @@ PYTHONPATH=$PWD python -m src.realtime.training --output-dir models/zeek
   `NDR_API_KEY` or `IDS_API_KEY`; data endpoints fail closed (`503 auth_not_configured` /
   `401 invalid_api_key`) and `/api/v1/health` is public on purpose.
 - The hosted service sets `NDR_INGEST_ENABLED=false` (no Zeek in the container) and relies on
-  `POST /api/ingest/zeek`, which **fails closed (503) unless `NDR_API_KEY` is set**. Sensors push
-  with `scripts/zeek_forward.py`, which keeps a byte offset so restarts do not re-send.
+  `POST /api/v1/zeek/ingest/records`, which **fails closed (401/503) without `X-API-Key`**. Sensors
+  push with `scripts/zeek_forward.py`, which keeps a byte offset so restarts do not re-send.
+- Local Zeek mode is the same serving app with `ZEEK_LOG_DIR` (or `ZEEK_CONN_LOG_PATH`) and
+  `NDR_INGEST_ENABLED=true`; `src.ingestion.zeek.service` tails JSON/TSV, handles partial writes,
+  rotation and gzip, writes event+detection atomically, then broadcasts through `/ws/alerts`.
+  `ZEEK_*` names are accepted directly; hosted deployments must keep `NDR_INGEST_ENABLED=false`.
+  `scripts/run_api.sh` starts `src.serving.app`, not the older `src.api.app`.
 - `deploy/Dockerfile.serving` binds `$PORT` and trusts proxy headers; Render terminates TLS in
   front of the container. `NDR_API_KEY` is a dashboard secret, never a `VITE_*` variable.
 - `.github/workflows/deploy-render.yml` needs the `RENDER_DEPLOY_HOOK_URL` secret and the
